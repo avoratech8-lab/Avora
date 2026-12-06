@@ -290,6 +290,7 @@ class DemoAvoraApi implements AvoraApi {
     required int amount,
     required String pin,
     required String idempotencyKey,
+    String? voucherId,
   }) async {
     final u = _me;
     final existing = u.billsByKey[idempotencyKey];
@@ -309,7 +310,9 @@ class DemoAvoraApi implements AvoraApi {
     }
     final name = await validateBillCustomer(billerId: billerId, customer: customer);
     _checkLimit(u, amount);
-    if (amount > u.balance) {
+    final voucher = voucherId == null ? null : _voucher(u, voucherId, b.category, amount);
+    final off = voucher?.off(amount) ?? 0;
+    if (amount - off > u.balance) {
       throw ApiException('insufficient_funds', 'Your balance is too low for this payment.', status: 422);
     }
 
@@ -327,6 +330,7 @@ class DemoAvoraApi implements AvoraApi {
       customerName: name,
       amount: amount,
       cashback: cashback,
+      voucherAmount: off,
       status: failed ? BillStatus.refunded : BillStatus.success,
       token: failed
           ? ''
@@ -339,8 +343,11 @@ class DemoAvoraApi implements AvoraApi {
       failureReason: failed ? 'biller declined' : '',
       createdAt: _now(),
     );
-    u.balance -= amount;
-    u.lines.add(StatementLine(kind: 'bill_payment', description: what, ref: id, amount: -amount, at: pay.createdAt));
+    u.balance -= amount - off;
+    if (voucher != null) u.vouchers.remove(voucher);
+    u.lines.add(
+      StatementLine(kind: 'bill_payment', description: what, ref: id, amount: -(amount - off), at: pay.createdAt),
+    );
     if (cashback > 0) {
       u.balance += cashback;
       u.lines.add(
@@ -352,12 +359,14 @@ class DemoAvoraApi implements AvoraApi {
         u,
         'bill',
         'Payment refunded',
-        "$what didn't go through. ${formatNaira(amount)} is back in your wallet.",
+        "$what didn't go through. ${formatNaira(amount - off)} is back in your wallet"
+            "${voucher != null ? ', and your voucher is back too' : ''}.",
         id,
       );
-      u.balance += amount;
+      u.balance += amount - off;
+      if (voucher != null) u.vouchers.add(voucher);
       u.lines.add(
-        StatementLine(kind: 'bill_refund', description: 'Refund: $what', ref: id, amount: amount, at: _now()),
+        StatementLine(kind: 'bill_refund', description: 'Refund: $what', ref: id, amount: amount - off, at: _now()),
       );
     }
     u.bills[id] = pay;
@@ -846,6 +855,7 @@ class DemoAvoraApi implements AvoraApi {
     'circle_contribution' ||
     'circle_payout' ||
     'cashback' ||
+    'reward' ||
     'referral_reward' => null,
     _ => l.amount < 0 ? 'other' : null,
   };
@@ -1884,22 +1894,154 @@ class DemoAvoraApi implements AvoraApi {
     return _circleFor(u, c);
   }
 
+  // Rewards. The same prizes and tasks as the backend's placeholders.
+  static const _checkinPrizes = [
+    RewardPrize(cash: 1000),
+    RewardPrize(cash: 1000),
+    RewardPrize(cash: 2000),
+    RewardPrize(cash: 1000),
+    RewardPrize(cash: 2000),
+    RewardPrize(cash: 3000),
+    RewardPrize(voucher: 20000, category: BillCategory.data, minSpend: 100000),
+  ];
+
+  static const _tasks = [
+    ('welcome', 'Welcome to Avora', RewardPrize(voucher: 10000, category: BillCategory.data, minSpend: 50000)),
+    ('tag', 'Claim your @tag', RewardPrize(cash: 5000)),
+    ('first_bill', 'Pay your first bill', RewardPrize(voucher: 10000, minSpend: 100000)),
+    ('spend_save', 'Turn on save as you spend', RewardPrize(cash: 5000)),
+    ('verify', 'Verify your BVN or NIN', RewardPrize(voucher: 10000, category: BillCategory.airtime, minSpend: 50000)),
+    ('circle', 'Pay into a savings circle', RewardPrize(cash: 20000)),
+  ];
+
+  bool _taskDone(_DemoUser u, String id) => switch (id) {
+    'welcome' => true,
+    'tag' => u.tag.isNotEmpty,
+    'first_bill' => u.bills.values.any((b) => b.status == BillStatus.success),
+    'spend_save' => u.roundUp.potId.isNotEmpty,
+    'verify' => _tier(u) >= 2,
+    'circle' => u.lines.any((l) => l.kind == 'circle_contribution'),
+    _ => false,
+  };
+
+  DateTime _day(DateTime t) => DateTime(t.year, t.month, t.day);
+
+  /// The streak as of today, and whether today's check-in is done.
+  (int, bool) _streak(_DemoUser u) {
+    final last = u.lastCheckin;
+    if (last == null) return (0, false);
+    final today = _day(_now());
+    if (last == today) return (u.streak, true);
+    if (last == today.subtract(const Duration(days: 1)) && u.streak < 7) return (u.streak, false);
+    return (0, false);
+  }
+
+  Voucher _voucher(_DemoUser u, String id, BillCategory c, int amount) {
+    final v = u.vouchers.where((v) => v.id == id).firstOrNull;
+    ApiException no(String why) => ApiException('voucher', why, status: 422);
+    if (v == null) throw no("We couldn't find that voucher.");
+    if (!v.expiresAt.isAfter(_now())) throw no('That voucher has expired.');
+    if (c == BillCategory.betting) throw no("Vouchers can't be used for betting.");
+    if (v.category != null && v.category != c) throw no('That voucher is for ${v.category!.name}.');
+    if (amount < v.minSpend) throw no('That voucher is for ${formatNaira(v.minSpend)} or more.');
+    return v;
+  }
+
+  void _pay(_DemoUser u, String source, String what, RewardPrize p) {
+    if (p.cash > 0) {
+      u.balance += p.cash;
+      u.lines.add(StatementLine(kind: 'reward', description: 'Reward: $what', ref: source, amount: p.cash, at: _now()));
+    }
+    if (p.voucher > 0) {
+      u.vouchers.add(
+        Voucher(
+          id: randomId(),
+          category: p.category,
+          amount: p.voucher,
+          minSpend: p.minSpend,
+          source: source,
+          expiresAt: _now().add(const Duration(days: 14)),
+        ),
+      );
+      _notify(u, 'reward', 'You got a ${formatNaira(p.voucher)} voucher', '$what. Use it within 14 days.');
+    }
+  }
+
+  @override
+  Future<RewardsSummary> rewards() async {
+    final u = _me;
+    final (streak, today) = _streak(u);
+    final month = DateTime(_now().year, _now().month);
+    final vouchers = u.vouchers.where((v) => v.expiresAt.isAfter(_now())).toList()
+      ..sort((a, b) => a.expiresAt.compareTo(b.expiresAt));
+    return RewardsSummary(
+      streak: streak,
+      checkedInToday: today,
+      checkinPrizes: _checkinPrizes,
+      vouchers: vouchers,
+      tasks: [
+        for (final (id, title, prize) in _tasks)
+          RewardTask(id: id, title: title, prize: prize, done: _taskDone(u, id), claimed: u.claimed.contains(id)),
+      ],
+      cashbackMonth: u.lines
+          .where((l) => l.kind == 'cashback' && !l.at.isBefore(month))
+          .fold(0, (a, l) => a + l.amount),
+      rewardsMonth:
+          u.lines.where((l) => l.kind == 'reward' && !l.at.isBefore(month)).fold(0, (a, l) => a + l.amount) +
+          u.bills.values
+              .where((b) => b.status == BillStatus.success && !b.createdAt.isBefore(month))
+              .fold(0, (a, b) => a + b.voucherAmount),
+    );
+  }
+
+  @override
+  Future<(RewardsSummary, RewardPrize)> checkIn() async {
+    final u = _me;
+    var (streak, today) = _streak(u);
+    if (today) throw ApiException('checked_in', "You've already checked in today. Come back tomorrow.", status: 409);
+    streak++;
+    u.streak = streak;
+    u.lastCheckin = _day(_now());
+    final prize = _checkinPrizes[streak - 1];
+    _pay(u, 'checkin', 'Daily check-in, day $streak', prize);
+    return (await rewards(), prize);
+  }
+
+  @override
+  Future<(RewardsSummary, RewardPrize)> claimRewardTask(String id) async {
+    final u = _me;
+    final task = _tasks.where((t) => t.$1 == id).firstOrNull;
+    if (task == null) throw ApiException('not_found', "We couldn't find that task.", status: 404);
+    if (!_taskDone(u, id)) {
+      throw ApiException('task_not_done', 'Finish this task first, then claim your reward.', status: 409);
+    }
+    if (!u.claimed.add(id)) throw ApiException('task_claimed', "You've already claimed this reward.", status: 409);
+    _pay(u, 'task:$id', task.$2, task.$3);
+    return (await rewards(), task.$3);
+  }
+
   @override
   Future<Earnings> earnings() async {
     final u = _me;
     final now = _now();
     final today = DateTime(now.year, now.month, now.day);
     final month = DateTime(now.year, now.month);
-    const sources = {'cashback': 'cashback', 'referral_reward': 'referrals'};
-    final all = {'cashback': 0, 'profit': 0, 'referrals': 0};
-    final thisMonth = {'cashback': 0, 'profit': 0, 'referrals': 0};
+    const sources = {'cashback': 'cashback', 'referral_reward': 'referrals', 'reward': 'rewards'};
+    final all = {'cashback': 0, 'profit': 0, 'referrals': 0, 'rewards': 0};
+    final thisMonth = {'cashback': 0, 'profit': 0, 'referrals': 0, 'rewards': 0};
     var day = 0;
+    void add(String k, int amount, DateTime at) {
+      all[k] = all[k]! + amount;
+      if (!at.isBefore(month)) thisMonth[k] = thisMonth[k]! + amount;
+      if (!at.isBefore(today)) day += amount;
+    }
+
     for (final l in u.lines) {
       final k = sources[l.kind];
-      if (k == null) continue;
-      all[k] = all[k]! + l.amount;
-      if (!l.at.isBefore(month)) thisMonth[k] = thisMonth[k]! + l.amount;
-      if (!l.at.isBefore(today)) day += l.amount;
+      if (k != null) add(k, l.amount, l.at);
+    }
+    for (final b in u.bills.values) {
+      if (b.status == BillStatus.success && b.voucherAmount > 0) add('rewards', b.voucherAmount, b.createdAt);
     }
     all['profit'] = u.pots.values.fold(0, (a, p) => a + p.profitEarned);
     return Earnings(
@@ -2139,6 +2281,10 @@ class _DemoUser {
   final schedules = <String, Schedule>{};
   bool frozen = false;
   final reports = <ProblemReport>[];
+  final vouchers = <Voucher>[];
+  DateTime? lastCheckin; // the day
+  int streak = 0;
+  final claimed = <String>{};
 }
 
 class _DemoMember {

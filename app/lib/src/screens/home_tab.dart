@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../api/api.dart';
 import '../api/models.dart';
 import '../app.dart';
 import '../banks.dart';
@@ -16,6 +17,7 @@ import 'bills_screens.dart';
 import 'earnings_screen.dart';
 import 'notifications_screen.dart';
 import 'profile_screen.dart';
+import 'rewards_tab.dart' show compact;
 import 'open_line.dart';
 import 'receive_sheet.dart';
 import 'send_screen.dart';
@@ -32,6 +34,28 @@ class HomeTab extends StatefulWidget {
 
 class _HomeTabState extends State<HomeTab> {
   ShellScreenState get shell => widget.shell;
+  Map<BillCategory, int> _rates = const {};
+
+  @override
+  void initState() {
+    super.initState();
+    // The best cashback rate in each category, for the badges.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      AppScope.of(context).api.billers().then((all) {
+        final rates = <BillCategory, int>{};
+        for (final b in all) {
+          if (b.cashbackBps > (rates[b.category] ?? 0)) rates[b.category] = b.cashbackBps;
+        }
+        if (mounted) setState(() => _rates = rates);
+      }, onError: (_) {});
+    });
+  }
+
+  String? _badge(BillCategory c) {
+    final bps = _rates[c] ?? 0;
+    return bps == 0 ? null : '${(bps / 100).toStringAsFixed(bps % 100 == 0 ? 0 : 1)}%';
+  }
 
   Future<void> _go(Widget page) async {
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
@@ -113,14 +137,25 @@ class _HomeTabState extends State<HomeTab> {
                 key: ValueKey('${wallet.balance}:${shell.lines.length}'),
                 onTap: () => _go(const EarningsScreen()),
               ),
+              const SizedBox(height: 10),
+              _CheckInStrip(
+                key: ValueKey('checkin:${wallet.balance}:${shell.lines.length}'),
+                onOpen: () => shell.showTab(ShellScreenState.rewardsTab),
+                onCheckedIn: shell.refresh,
+              ),
             ],
             const SizedBox(height: 24),
             _QuickActions(
               actions: [
                 _Action('To Avora', Icons.bolt_rounded, () => _go(const AvoraPayScreen())),
                 _Action('To bank', Icons.account_balance_outlined, () => _go(const SendScreen())),
-                _Action('Airtime', Icons.phone_android_rounded, () => _bills(BillCategory.airtime)),
-                _Action('Data', Icons.wifi_rounded, () => _bills(BillCategory.data)),
+                _Action(
+                  'Airtime',
+                  Icons.phone_android_rounded,
+                  () => _bills(BillCategory.airtime),
+                  badge: _badge(BillCategory.airtime),
+                ),
+                _Action('Data', Icons.wifi_rounded, () => _bills(BillCategory.data), badge: _badge(BillCategory.data)),
                 _Action('Electricity', Icons.lightbulb_outline_rounded, () => _bills(BillCategory.electricity)),
                 _Action('TV', Icons.tv_rounded, () => _bills(BillCategory.tv)),
                 _Action('Betting', Icons.sports_soccer_rounded, () => _bills(BillCategory.betting)),
@@ -161,7 +196,7 @@ class _HomeTabState extends State<HomeTab> {
             Row(
               children: [
                 Expanded(child: Text('Recent activity', style: theme.textTheme.titleMedium)),
-                TextButton(onPressed: () => shell.showTab(ShellScreenState.activityTab), child: const Text('See all')),
+                TextButton(key: const Key('see-all'), onPressed: shell.openActivity, child: const Text('See all')),
               ],
             ),
             if (!shell.loading && shell.lines.isEmpty)
@@ -216,7 +251,7 @@ class _EarnedStripState extends State<_EarnedStrip> {
     final e = _e;
     if (e == null) return const SizedBox(height: 48);
     final text = e.allTime == 0
-        ? 'Get 2% back on airtime and 3% on data, in cash'
+        ? 'Get up to 6% back on airtime and data, in cash'
         : 'Avora paid you ${formatNaira(e.month)} this month';
     return Material(
       color: Brand.orange.withValues(alpha: 0.18),
@@ -238,6 +273,111 @@ class _EarnedStripState extends State<_EarnedStrip> {
                   style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary),
                 ),
               const Icon(Icons.chevron_right_rounded),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Today's check-in, one tap from Home: the streak and what today pays.
+class _CheckInStrip extends StatefulWidget {
+  const _CheckInStrip({super.key, required this.onOpen, required this.onCheckedIn});
+
+  final VoidCallback onOpen;
+  final Future<void> Function() onCheckedIn;
+
+  @override
+  State<_CheckInStrip> createState() => _CheckInStripState();
+}
+
+class _CheckInStripState extends State<_CheckInStrip> {
+  RewardsSummary? _r;
+  bool _loading = false;
+  bool _busy = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_r != null || _loading) return;
+    _loading = true;
+    AppScope.of(context).api.rewards().then((r) {
+      if (mounted) setState(() => _r = r);
+    }, onError: (_) {});
+  }
+
+  Future<void> _checkIn() async {
+    setState(() => _busy = true);
+    try {
+      final (r, prize) = await AppScope.of(context).api.checkIn();
+      if (!mounted) return;
+      setState(() => _r = r);
+      showMessage(
+        context,
+        prize.voucher > 0
+            ? 'Day 7! You got a ${formatNaira(prize.voucher).replaceAll('.00', '')} voucher'
+            : 'You got ${formatNaira(prize.cash).replaceAll('.00', '')} for checking in',
+      );
+      await widget.onCheckedIn();
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final r = _r;
+    if (r == null) return const SizedBox(height: 56);
+    final next = r.nextPrize;
+    final what = next.voucher > 0
+        ? '${formatNaira(next.voucher).replaceAll('.00', '')} voucher'
+        : formatNaira(next.cash).replaceAll('.00', '');
+    final vouchers = r.vouchers.isEmpty ? '' : ' · ${r.vouchers.length} voucher${r.vouchers.length == 1 ? '' : 's'}';
+    return Card(
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        key: const Key('home-rewards'),
+        borderRadius: BorderRadius.circular(20),
+        onTap: widget.onOpen,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(color: Brand.orange, borderRadius: BorderRadius.circular(12)),
+                child: const Icon(Icons.local_fire_department_rounded, color: Brand.navy),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      r.checkedInToday ? '${r.streak}-day streak' : 'Check in today for $what',
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    Text(
+                      r.checkedInToday ? 'Tomorrow: $what$vouchers' : 'Day ${r.streak + 1} of 7$vouchers',
+                      style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              if (!r.checkedInToday)
+                FilledButton(
+                  key: const Key('home-checkin'),
+                  style: compact,
+                  onPressed: _busy ? null : _checkIn,
+                  child: const Text('Check in'),
+                )
+              else
+                const Icon(Icons.chevron_right_rounded),
             ],
           ),
         ),
@@ -397,11 +537,12 @@ class _CardButton extends StatelessWidget {
 }
 
 class _Action {
-  const _Action(this.label, this.icon, this.onTap);
+  const _Action(this.label, this.icon, this.onTap, {this.badge});
 
   final String label;
   final IconData icon;
   final VoidCallback onTap;
+  final String? badge; // "6%": the cashback on offer
 }
 
 class _QuickActions extends StatelessWidget {
@@ -430,14 +571,21 @@ class _QuickActions extends StatelessWidget {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.primary.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(16),
+                    Badge(
+                      isLabelVisible: a.badge != null,
+                      label: Text(a.badge ?? '', key: Key('badge-${a.label.toLowerCase()}')),
+                      backgroundColor: Brand.orange,
+                      textColor: Brand.navy,
+                      offset: const Offset(10, -6),
+                      child: Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.primary.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Icon(a.icon, color: theme.colorScheme.primary),
                       ),
-                      child: Icon(a.icon, color: theme.colorScheme.primary),
                     ),
                     const SizedBox(height: 8),
                     Text(a.label, style: theme.textTheme.labelMedium, maxLines: 1, overflow: TextOverflow.ellipsis),

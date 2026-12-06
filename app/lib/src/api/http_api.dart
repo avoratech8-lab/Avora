@@ -148,11 +148,19 @@ class HttpAvoraApi implements AvoraApi {
     required int amount,
     required String pin,
     required String idempotencyKey,
+    String? voucherId,
   }) async {
     final j = await _call(
       'POST',
       '/v1/bills/payments',
-      body: {'biller_id': billerId, 'plan_code': ?planCode, 'customer': customer, 'amount': amount, 'pin': pin},
+      body: {
+        'biller_id': billerId,
+        'plan_code': ?planCode,
+        'customer': customer,
+        'amount': amount,
+        'pin': pin,
+        'voucher_id': ?voucherId,
+      },
       headers: {'Idempotency-Key': idempotencyKey},
     );
     return BillPayment.fromJson(j as Map<String, dynamic>);
@@ -468,6 +476,21 @@ class HttpAvoraApi implements AvoraApi {
 
   @override
   Future<Earnings> earnings() async => Earnings.fromJson(await _call('GET', '/v1/me/earnings'));
+
+  @override
+  Future<RewardsSummary> rewards() async => RewardsSummary.fromJson(await _call('GET', '/v1/rewards'));
+
+  @override
+  Future<(RewardsSummary, RewardPrize)> checkIn() async => _reward(await _call('POST', '/v1/rewards/checkin'));
+
+  @override
+  Future<(RewardsSummary, RewardPrize)> claimRewardTask(String id) async =>
+      _reward(await _call('POST', '/v1/rewards/tasks/$id/claim'));
+
+  (RewardsSummary, RewardPrize) _reward(dynamic j) {
+    final m = j as Map<String, dynamic>;
+    return (RewardsSummary.fromJson(m), RewardPrize.fromJson(m['prize'] as Map<String, dynamic>));
+  }
 
   @override
   Future<ReferralSummary> referrals() async => ReferralSummary.fromJson(await _call('GET', '/v1/me/referrals'));

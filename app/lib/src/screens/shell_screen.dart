@@ -6,10 +6,11 @@ import 'activity_tab.dart';
 import 'cards_tab.dart';
 import 'home_tab.dart';
 import 'profile_tab.dart';
+import 'rewards_tab.dart';
 import 'savings_screens.dart';
 
-/// The signed-in app: Home, Savings, Cards, Activity and Me tabs sharing one copy
-/// of the wallet and statement.
+/// The signed-in app: Home, Rewards, Savings, Cards and Me tabs sharing one
+/// copy of the wallet and statement. Activity opens from Home and Me.
 class ShellScreen extends StatefulWidget {
   const ShellScreen({super.key});
 
@@ -21,6 +22,7 @@ class ShellScreenState extends State<ShellScreen> {
   int _tab = 0;
   final _savings = GlobalKey<SavingsTabState>();
   final _cards = GlobalKey<CardsTabState>();
+  final _rewards = GlobalKey<RewardsTabState>();
   Wallet? wallet;
   List<StatementLine> lines = const [];
   int unread = 0;
@@ -79,12 +81,45 @@ class ShellScreenState extends State<ShellScreen> {
     }
   }
 
-  static const homeTab = 0, savingsTab = 1, cardsTab = 2, activityTab = 3, meTab = 4;
+  static const homeTab = 0, rewardsTab = 1, savingsTab = 2, cardsTab = 3, meTab = 4;
 
   void showTab(int i) {
     setState(() => _tab = i);
     if (i == savingsTab) _savings.currentState?.refresh();
     if (i == cardsTab) _cards.currentState?.refresh();
+    if (i == rewardsTab) _rewards.currentState?.refresh();
+  }
+
+  /// Every statement line, as its own page.
+  Future<void> openActivity() async {
+    await refresh();
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Activity')),
+          body: ListenableBuilder(
+            listenable: _changes,
+            builder: (_, _) => ActivityTab(shell: this),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // Bumped on every rebuild, so the Activity page shows fresh lines.
+  final _changes = ValueNotifier(0);
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _changes.value++;
+  }
+
+  @override
+  void dispose() {
+    _changes.dispose();
+    super.dispose();
   }
 
   @override
@@ -94,9 +129,9 @@ class ShellScreenState extends State<ShellScreen> {
         index: _tab,
         children: [
           HomeTab(shell: this),
+          RewardsTab(key: _rewards, shell: this),
           SavingsTab(key: _savings, shell: this),
           CardsTab(key: _cards, shell: this),
-          ActivityTab(shell: this),
           ProfileTab(shell: this),
         ],
       ),
@@ -106,6 +141,11 @@ class ShellScreenState extends State<ShellScreen> {
         destinations: const [
           NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home_rounded), label: 'Home'),
           NavigationDestination(
+            icon: Icon(Icons.card_giftcard_outlined),
+            selectedIcon: Icon(Icons.card_giftcard_rounded),
+            label: 'Rewards',
+          ),
+          NavigationDestination(
             icon: Icon(Icons.savings_outlined),
             selectedIcon: Icon(Icons.savings_rounded),
             label: 'Savings',
@@ -114,11 +154,6 @@ class ShellScreenState extends State<ShellScreen> {
             icon: Icon(Icons.credit_card_outlined),
             selectedIcon: Icon(Icons.credit_card_rounded),
             label: 'Cards',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.receipt_long_outlined),
-            selectedIcon: Icon(Icons.receipt_long_rounded),
-            label: 'Activity',
           ),
           NavigationDestination(
             icon: Icon(Icons.person_outline_rounded),

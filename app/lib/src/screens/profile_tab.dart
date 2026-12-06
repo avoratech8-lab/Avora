@@ -154,6 +154,7 @@ class ProfileTab extends StatelessWidget {
             ),
           ]),
           _Section('Money tools', [
+            _Item(Icons.receipt_long_rounded, 'Activity', shell.openActivity, key: const Key('me-activity')),
             _Item(
               Icons.event_repeat_rounded,
               'Scheduled payments',

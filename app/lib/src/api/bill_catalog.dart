@@ -14,6 +14,8 @@ List<Biller> demoBillers() {
   ];
 
   const networks = {'mtn': 'MTN', 'airtel': 'Airtel', 'glo': 'Glo', '9mobile': '9mobile'};
+  // Cashback in basis points, the same placeholders as the backend.
+  const networkBps = {'mtn': 400, 'airtel': 400, 'glo': 600, '9mobile': 500};
   const discos = {
     'ikedc': 'Ikeja Electric',
     'ekedc': 'Eko Electric',
@@ -42,7 +44,7 @@ List<Biller> demoBillers() {
         plans: const [],
         minAmount: 5000,
         maxAmount: 5000000,
-        cashbackBps: 200,
+        cashbackBps: networkBps[n.key]!,
       ),
     for (final n in networks.entries)
       Biller(
@@ -53,7 +55,7 @@ List<Biller> demoBillers() {
         plans: data(n.key),
         minAmount: 0,
         maxAmount: 0,
-        cashbackBps: 300,
+        cashbackBps: networkBps[n.key]!,
       ),
     for (final d in discos.entries)
       Biller(
@@ -64,9 +66,11 @@ List<Biller> demoBillers() {
         plans: const [],
         minAmount: 100000,
         maxAmount: 50000000,
+        cashbackBps: 100,
       ),
     Biller(
       id: 'dstv',
+      cashbackBps: 150,
       name: 'DStv',
       category: BillCategory.tv,
       customerLabel: 'Smartcard number',
@@ -82,6 +86,7 @@ List<Biller> demoBillers() {
     ),
     Biller(
       id: 'gotv',
+      cashbackBps: 150,
       name: 'GOtv',
       category: BillCategory.tv,
       customerLabel: 'IUC number',
@@ -97,6 +102,7 @@ List<Biller> demoBillers() {
     ),
     Biller(
       id: 'startimes',
+      cashbackBps: 150,
       name: 'StarTimes',
       category: BillCategory.tv,
       customerLabel: 'Smartcard number',
@@ -110,6 +116,7 @@ List<Biller> demoBillers() {
     ),
     Biller(
       id: 'spectranet',
+      cashbackBps: 200,
       name: 'Spectranet',
       category: BillCategory.internet,
       customerLabel: 'Customer ID',
@@ -123,6 +130,7 @@ List<Biller> demoBillers() {
     ),
     Biller(
       id: 'smile',
+      cashbackBps: 200,
       name: 'Smile',
       category: BillCategory.internet,
       customerLabel: 'Account number',

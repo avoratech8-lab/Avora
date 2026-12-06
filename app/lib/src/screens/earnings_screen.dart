@@ -7,8 +7,8 @@ import '../money.dart';
 import '../ui/theme.dart';
 import 'invite_screen.dart';
 
-/// What Avora has paid the customer, in cash: cashback, savings profit and
-/// invite rewards.
+/// What Avora has paid the customer: cashback, savings profit, invite
+/// rewards, and check-in cash and vouchers.
 class EarningsScreen extends StatelessWidget {
   const EarningsScreen({super.key});
 
@@ -17,10 +17,16 @@ class EarningsScreen extends StatelessWidget {
       'cashback',
       'Cashback',
       Icons.percent_rounded,
-      '2% back on airtime and 3% on data, paid straight to your balance.',
+      'Up to 6% back on airtime and data, and on electricity, TV and internet too.',
     ),
     ('profit', 'Savings profit', Icons.savings_outlined, 'Your share of what your savings pots earned.'),
-    ('referrals', 'Invite rewards', Icons.card_giftcard_rounded, 'For each friend who joins and verifies.'),
+    ('referrals', 'Invite rewards', Icons.group_add_rounded, 'For each friend who joins and verifies.'),
+    (
+      'rewards',
+      'Check-ins and bonuses',
+      Icons.card_giftcard_rounded,
+      'Daily check-in cash, and vouchers you used on bills.',
+    ),
   ];
 
   @override
@@ -65,7 +71,7 @@ class EarningsScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  'Real money in your balance or savings, not points, coins or vouchers with conditions.',
+                  'Real money in your balance or savings, or off your bills. Never points or coins.',
                   style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                 ),
                 const SizedBox(height: 12),

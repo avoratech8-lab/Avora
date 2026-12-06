@@ -39,6 +39,7 @@ abstract class AvoraApi {
     required int amount,
     required String pin,
     required String idempotencyKey,
+    String? voucherId,
   });
   Future<BillPayment> billPayment(String id);
 
@@ -184,6 +185,15 @@ abstract class AvoraApi {
 
   /// What Avora has paid me: cashback, savings profit and invite rewards.
   Future<Earnings> earnings();
+
+  /// The Rewards tab: check-in streak, vouchers, tasks and this month's totals.
+  Future<RewardsSummary> rewards();
+
+  /// Today's check-in. Throws `checked_in` if it's already done.
+  Future<(RewardsSummary, RewardPrize)> checkIn();
+
+  /// Pays a finished task's reward, once.
+  Future<(RewardsSummary, RewardPrize)> claimRewardTask(String id);
 
   Future<ReferralSummary> referrals();
 

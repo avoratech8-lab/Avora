@@ -209,6 +209,7 @@ class BillPayment {
     required this.customerName,
     required this.amount,
     this.cashback = 0,
+    this.voucherAmount = 0,
     required this.status,
     required this.token,
     required this.reference,
@@ -226,6 +227,7 @@ class BillPayment {
     customerName: j['customer_name'] as String? ?? '',
     amount: j['amount'] as int,
     cashback: j['cashback'] as int? ?? 0,
+    voucherAmount: j['voucher_amount'] as int? ?? 0,
     status: switch (j['status'] as String) {
       'success' => BillStatus.success,
       'refunded' => BillStatus.refunded,
@@ -246,6 +248,7 @@ class BillPayment {
   final String customerName;
   final int amount;
   final int cashback; // earned back; 0 if refunded
+  final int voucherAmount; // taken off by a voucher; the wallet paid amount - voucherAmount
   final BillStatus status;
   final String token; // electricity token or exam PIN
   final String reference;
@@ -1252,6 +1255,123 @@ class Earnings {
   final int today;
   final int month;
   final int allTime;
-  final Map<String, int> bySource; // cashback, profit, referrals
+  final Map<String, int> bySource; // cashback, profit, referrals, rewards
   final Map<String, int> monthBy;
+}
+
+/// What a check-in day or a reward task pays: cash into the balance, or a
+/// voucher off a bill.
+class RewardPrize {
+  const RewardPrize({this.cash = 0, this.voucher = 0, this.category, this.minSpend = 0});
+
+  factory RewardPrize.fromJson(Map<String, dynamic> j) => RewardPrize(
+    cash: j['cash'] as int? ?? 0,
+    voucher: j['voucher'] as int? ?? 0,
+    category: _category(j['category'] as String?),
+    minSpend: j['min_spend'] as int? ?? 0,
+  );
+
+  final int cash;
+  final int voucher;
+  final BillCategory? category; // null: any bill but betting
+  final int minSpend;
+
+  int get value => cash + voucher;
+}
+
+BillCategory? _category(String? c) => c == null || c.isEmpty ? null : billCategory(c);
+
+/// Money off a bill.
+class Voucher {
+  const Voucher({
+    required this.id,
+    required this.category,
+    required this.amount,
+    required this.minSpend,
+    required this.source,
+    required this.expiresAt,
+  });
+
+  factory Voucher.fromJson(Map<String, dynamic> j) => Voucher(
+    id: j['id'] as String,
+    category: _category(j['category'] as String?),
+    amount: j['amount'] as int,
+    minSpend: j['min_spend'] as int? ?? 0,
+    source: j['source'] as String? ?? '',
+    expiresAt: DateTime.parse(j['expires_at'] as String),
+  );
+
+  final String id;
+  final BillCategory? category; // null: any bill but betting
+  final int amount;
+  final int minSpend;
+  final String source;
+  final DateTime expiresAt;
+
+  /// Whether it can pay part of a [amount] bill in [c].
+  bool fits(BillCategory c, int amount) =>
+      c != BillCategory.betting && (category == null || category == c) && amount >= minSpend && amount > 100;
+
+  /// What it takes off a [amount] bill: the bill always costs at least ₦1.
+  int off(int amount) => amount - 100 < this.amount ? amount - 100 : this.amount;
+}
+
+class RewardTask {
+  const RewardTask({
+    required this.id,
+    required this.title,
+    required this.prize,
+    this.done = false,
+    this.claimed = false,
+  });
+
+  factory RewardTask.fromJson(Map<String, dynamic> j) => RewardTask(
+    id: j['id'] as String,
+    title: j['title'] as String,
+    prize: RewardPrize.fromJson(j['prize'] as Map<String, dynamic>),
+    done: j['done'] as bool? ?? false,
+    claimed: j['claimed'] as bool? ?? false,
+  );
+
+  final String id;
+  final String title;
+  final RewardPrize prize;
+  final bool done;
+  final bool claimed;
+}
+
+/// Everything the Rewards tab shows.
+class RewardsSummary {
+  const RewardsSummary({
+    required this.streak,
+    required this.checkedInToday,
+    required this.checkinPrizes,
+    required this.vouchers,
+    required this.tasks,
+    required this.cashbackMonth,
+    required this.rewardsMonth,
+  });
+
+  factory RewardsSummary.fromJson(Map<String, dynamic> j) => RewardsSummary(
+    streak: j['streak'] as int? ?? 0,
+    checkedInToday: j['checked_in_today'] as bool? ?? false,
+    checkinPrizes: [
+      for (final p in (j['checkin_prizes'] as List? ?? const [])) RewardPrize.fromJson(p as Map<String, dynamic>),
+    ],
+    vouchers: [for (final v in (j['vouchers'] as List? ?? const [])) Voucher.fromJson(v as Map<String, dynamic>)],
+    tasks: [for (final t in (j['tasks'] as List? ?? const [])) RewardTask.fromJson(t as Map<String, dynamic>)],
+    cashbackMonth: j['cashback_month'] as int? ?? 0,
+    rewardsMonth: j['rewards_month'] as int? ?? 0,
+  );
+
+  final int streak; // days in a row, 0 to 7
+  final bool checkedInToday;
+  final List<RewardPrize> checkinPrizes; // days 1 to 7
+  final List<Voucher> vouchers;
+  final List<RewardTask> tasks;
+  final int cashbackMonth;
+  final int rewardsMonth;
+
+  /// The prize the next check-in pays.
+  RewardPrize get nextPrize => checkinPrizes[checkedInToday ? streak % 7 : streak % 7];
 }

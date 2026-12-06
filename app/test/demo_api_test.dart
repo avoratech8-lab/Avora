@@ -154,7 +154,7 @@ void main() {
       idempotencyKey: 'tv',
     );
     expect(again.id, tv.id);
-    expect((await api.wallet()).balance, DemoAvoraApi.welcomeCredit - 850000);
+    expect((await api.wallet()).balance, DemoAvoraApi.welcomeCredit - 850000 + 12750); // 1.5% back on TV
 
     final failed = await api.payBill(
       billerId: 'mtn-airtime',
@@ -164,7 +164,7 @@ void main() {
       idempotencyKey: 'a',
     );
     expect(failed.status, BillStatus.refunded);
-    expect((await api.wallet()).balance, DemoAvoraApi.welcomeCredit - 850000);
+    expect((await api.wallet()).balance, DemoAvoraApi.welcomeCredit - 850000 + 12750);
 
     final light = await api.payBill(
       billerId: 'ikedc',
@@ -180,8 +180,8 @@ void main() {
       throwsA(isA<ApiException>().having((e) => e.code, 'code', 'customer_not_found')),
     );
     final lines = await api.statement();
-    expect(lines.first.kind, 'bill_payment');
-    expect(lines.first.description, 'Ikeja Electric · meter 45123456781');
+    expect(lines.take(2).map((l) => l.kind), ['cashback', 'bill_payment']); // 1% back on electricity
+    expect(lines[1].description, 'Ikeja Electric · meter 45123456781');
   });
 
   test('savings: goals move freely, locked plans hold until maturity or give back profit', () async {
@@ -311,7 +311,7 @@ void main() {
     expect(items.first.body, 'From Ada Obi (@ada_o): Suya');
   });
 
-  test('cashback on airtime and data only, capped, and none on a refund', () async {
+  test('cashback by network, on most bills, capped, and none on a refund or betting', () async {
     Future<BillPayment> pay(String biller, String customer, int amount, {String? plan}) => api.payBill(
       billerId: biller,
       planCode: plan,
@@ -320,16 +320,17 @@ void main() {
       pin: '135790',
       idempotencyKey: '$biller-$customer-$amount',
     );
-    expect((await pay('mtn-airtime', '08031234567', 100000)).cashback, 2000); // 2% of ₦1,000
+    expect((await pay('mtn-airtime', '08031234567', 100000)).cashback, 4000); // 4% of ₦1,000 on MTN
     expect((await pay('glo-airtime', '08051234567', 3000000)).cashback, Biller.maxCashback);
     expect((await pay('mtn-airtime', '08031234560', 100000)).cashback, 0); // declined
-    expect((await pay('dstv', '1234567891', 0, plan: 'dstv-padi')).cashback, 0);
+    expect((await pay('dstv', '1234567891', 0, plan: 'dstv-padi')).cashback, 6600); // 1.5% of ₦4,400
     expect(
       (await api.wallet()).balance,
-      DemoAvoraApi.welcomeCredit - 100000 + 2000 - 3000000 + Biller.maxCashback - 440000,
+      DemoAvoraApi.welcomeCredit - 100000 + 4000 - 3000000 + Biller.maxCashback - 440000 + 6600,
     );
     final lines = await api.statement();
     expect(lines.where((l) => l.kind == 'cashback').map((l) => l.description), [
+      'Cashback: DStv Padi · 1234567891',
       'Cashback: Glo airtime · 08051234567',
       'Cashback: MTN airtime · 08031234567',
     ]);
@@ -361,8 +362,8 @@ void main() {
 
     final i = await api.insights();
     expect(i.month, DateTime(2026, 10));
-    expect(i.moneyIn, DemoAvoraApi.welcomeCredit + 4500); // welcome credit and ₦45 cashback
-    expect(i.cashback, 4500);
+    expect(i.moneyIn, DemoAvoraApi.welcomeCredit + 6000); // welcome credit and ₦60 cashback
+    expect(i.cashback, 6000);
     expect(
       [for (final c in i.categories) '${c.category} ${c.amount}/${c.budget} x${c.count}'],
       ['transfers 900000/0 x2', 'data 150000/180000 x1', 'avora 20000/0 x1'],
@@ -646,7 +647,7 @@ void main() {
     final (pots, _) = await api.savings();
     expect(pots.single.balance, 5000);
     final e = await api.earnings();
-    expect((e.today, e.month, e.bySource['cashback']), (2000, 2000, 2000));
+    expect((e.today, e.month, e.bySource['cashback']), (4000, 4000, 4000));
   });
 
   test('report money sent to the wrong account', () async {
@@ -655,5 +656,61 @@ void main() {
     expect(r.reason, ProblemReason.wrongAccount);
     final (list, _) = await api.notifications();
     expect(list.any((n) => n.body.contains('receiving bank')), isTrue);
+  });
+
+  test('rewards: a 7-day check-in streak, tasks, and vouchers that come off bills', () async {
+    final start = (await api.wallet()).balance;
+    for (var day = 1; day <= 7; day++) {
+      final (r, prize) = await api.checkIn();
+      expect(r.streak, day);
+      expect(prize.value, greaterThan(0));
+      await expectLater(api.checkIn(), throwsA(isA<ApiException>()));
+      now = now.add(const Duration(days: 1));
+    }
+    expect((await api.wallet()).balance, start + 10000); // ₦100 over six days
+    var r = await api.rewards();
+    expect((r.streak, r.vouchers.single.amount, r.vouchers.single.category), (0, 20000, BillCategory.data));
+
+    await expectLater(api.claimRewardTask('first_bill'), throwsA(isA<ApiException>()));
+    final (afterWelcome, welcome) = await api.claimRewardTask('welcome');
+    expect(welcome.voucher, 10000);
+    expect(afterWelcome.vouchers, hasLength(2));
+    await expectLater(api.claimRewardTask('welcome'), throwsA(isA<ApiException>()));
+
+    // A ₦1,500 bundle with the ₦200 voucher costs ₦1,300; a refund gives the voucher back.
+    final week = afterWelcome.vouchers.firstWhere((v) => v.amount == 20000);
+    Future<BillPayment> data(String customer, String key) => api.payBill(
+      billerId: 'mtn-data',
+      planCode: 'mtn-2gb-7d',
+      customer: customer,
+      amount: 0,
+      pin: '135790',
+      idempotencyKey: key,
+      voucherId: week.id,
+    );
+    var before = (await api.wallet()).balance;
+    expect((await data('08031234560', 'v1')).status, BillStatus.refunded);
+    expect((await api.wallet()).balance, before);
+    final paid = await data('08031234567', 'v2');
+    expect((paid.voucherAmount, paid.cashback), (20000, 6000));
+    expect((await api.wallet()).balance, before - 130000 + 6000);
+    await expectLater(data('08031234567', 'v3'), throwsA(isA<ApiException>()));
+    await expectLater(
+      api.payBill(
+        billerId: 'mtn-airtime',
+        customer: '08031234567',
+        amount: 100000,
+        pin: '135790',
+        idempotencyKey: 'v4',
+        voucherId: afterWelcome.vouchers.firstWhere((v) => v.amount == 10000).id,
+      ),
+      throwsA(isA<ApiException>()), // a data voucher
+    );
+
+    r = await api.rewards();
+    expect((r.rewardsMonth, r.cashbackMonth), (10000 + 20000, 6000));
+    expect((await api.earnings()).bySource['rewards'], 30000);
+    final (_, firstBill) = await api.claimRewardTask('first_bill');
+    expect(firstBill.voucher, 10000);
   });
 }
