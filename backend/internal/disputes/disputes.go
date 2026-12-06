@@ -33,6 +33,8 @@ var Reasons = map[string]string{
 	"wrong_amount":  "The amount is wrong",
 	"not_me":        "I didn't make this payment",
 	"charged_twice": "I was charged twice",
+	"wrong_account": "I sent it to the wrong account",
+	"scam":          "I was scammed",
 	"other":         "Something else",
 }
 
@@ -118,11 +120,24 @@ func (s *Service) Open(ctx context.Context, userID, walletID int64, ref, reason,
 		return Dispute{}, err
 	}
 	if err := notify.Add(ctx, tx, walletID, "dispute", "We're looking into it",
-		fmt.Sprintf("We got your report about %s (%s). We'll reply here, usually within 24 hours.",
-			desc, notify.Naira(abs(amount))), d.ID); err != nil {
+		fmt.Sprintf("We got your report about %s (%s). %s", desc, notify.Naira(abs(amount)), nextStep(reason)),
+		d.ID); err != nil {
 		return Dispute{}, err
 	}
 	return d, tx.Commit(ctx)
+}
+
+// nextStep tells the customer what happens next for each kind of report.
+func nextStep(reason string) string {
+	switch reason {
+	case "wrong_account":
+		return "We'll ask the receiving bank to contact the account holder and return it. " +
+			"Banks can only send it back with the holder's agreement, and it goes best when reported quickly. We'll reply here."
+	case "scam":
+		return "We'll ask the receiving bank to hold whatever is left in that account. " +
+			"If anyone else has your PIN or phone, freeze your account now under Me → Security. We'll reply here."
+	}
+	return "We'll reply here, usually within 24 hours."
 }
 
 // List returns the customer's reports, newest first.

@@ -20,6 +20,7 @@ import (
 	"avora/backend/internal/auth"
 	"avora/backend/internal/bills"
 	"avora/backend/internal/cards"
+	"avora/backend/internal/circles"
 	"avora/backend/internal/disputes"
 	"avora/backend/internal/insights"
 	"avora/backend/internal/kyc"
@@ -102,6 +103,7 @@ func run(log *slog.Logger) error {
 		Insights:      insights.NewService(pool),
 		Schedules:     schedules.NewService(pool),
 		Splits:        splits.NewService(pool),
+		Circles:       circles.NewService(pool),
 		Disputes:      disputes.NewService(pool),
 		Cards:         cards.NewService(pool, sys, []byte(authSecret)),
 		Sandbox:       os.Getenv("SANDBOX") != "off",
@@ -123,6 +125,11 @@ func run(log *slog.Logger) error {
 			log.Error("scheduled payments", "err", err)
 		} else if n > 0 {
 			log.Info("ran scheduled payments", "count", n)
+		}
+		if n, err := srv.RunCircleAutopays(ctx); err != nil {
+			log.Error("circle autopay", "err", err)
+		} else if n > 0 {
+			log.Info("ran circle autopays", "count", n)
 		}
 	})
 	go every(ctx, time.Hour, func() {

@@ -21,6 +21,7 @@ import (
 	"avora/backend/internal/auth"
 	"avora/backend/internal/bills"
 	"avora/backend/internal/cards"
+	"avora/backend/internal/circles"
 	"avora/backend/internal/disputes"
 	"avora/backend/internal/insights"
 	"avora/backend/internal/kyc"
@@ -63,6 +64,14 @@ type client struct {
 
 func newServer(t *testing.T) (*httptest.Server, *fakeSMS) {
 	t.Helper()
+	srv, sms, _ := newAPI(t)
+	return srv, sms
+}
+
+// newAPI also returns the server itself, for tests that run its background
+// jobs.
+func newAPI(t *testing.T) (*httptest.Server, *fakeSMS, *api.Server) {
+	t.Helper()
 	ctx := context.Background()
 	pool := testdb.New(t)
 	sys, err := wallets.LoadSystem(ctx, pool)
@@ -95,6 +104,7 @@ func newServer(t *testing.T) (*httptest.Server, *fakeSMS) {
 		Insights:  insights.NewService(pool),
 		Schedules: schedules.NewService(pool),
 		Splits:    splits.NewService(pool),
+		Circles:   circles.NewService(pool),
 		Disputes:  disputes.NewService(pool),
 		Cards:     cards.NewService(pool, sys, []byte("card-secret")),
 		Sandbox:   true,
@@ -112,7 +122,7 @@ func newServer(t *testing.T) (*httptest.Server, *fakeSMS) {
 	}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	return srv, sms
+	return srv, sms, s
 }
 
 func (c *client) call(method, path string, body any, headers map[string]string) (int, map[string]any) {
@@ -971,5 +981,169 @@ func TestSplitBills(t *testing.T) {
 	other.signIn("08099999999", "570264")
 	if code, _ := other.call("GET", "/v1/splits/"+id, nil, nil); code != http.StatusNotFound {
 		t.Errorf("outsider: %d", code)
+	}
+}
+
+func TestSavingsCircles(t *testing.T) {
+	srv, sms, s := newAPI(t)
+	ada := &client{t: t, srv: srv, sms: sms, device: "ada-phone"}
+	ada.signIn("08031234567", "482915")
+	ada.call("PATCH", "/v1/me/profile", map[string]string{"name": "Ada", "tag": "ada"}, nil)
+	credit(t, srv, "S1", "9000000001", 20_000_00)
+	bola := &client{t: t, srv: srv, sms: sms, device: "bola-phone"}
+	bola.signIn("08021234567", "593816")
+	bola.call("PATCH", "/v1/me/profile", map[string]string{"name": "Bola", "tag": "bola"}, nil)
+	credit(t, srv, "S2", "9000000002", 20_000_00)
+	chidi := &client{t: t, srv: srv, sms: sms, device: "chidi-phone"}
+	chidi.signIn("08051234567", "604817")
+	chidi.call("PATCH", "/v1/me/profile", map[string]string{"name": "Chidi", "tag": "chidi"}, nil)
+	dayo := &client{t: t, srv: srv, sms: sms, device: "dayo-phone"}
+	dayo.signIn("08061234567", "715928")
+	dayo.call("PATCH", "/v1/me/profile", map[string]string{"name": "Dayo", "tag": "dayo"}, nil)
+
+	create := func(amount int64, people ...string) (int, map[string]any) {
+		return ada.call("POST", "/v1/circles", map[string]any{"name": "Office ajo", "amount": amount,
+			"frequency": "weekly", "people": people}, nil)
+	}
+	if code, _ := create(100_00, "@bola"); code != http.StatusBadRequest {
+		t.Errorf("under the minimum: %d", code)
+	}
+	if code, _ := create(5_000_00, "@bola", "@bola"); code != http.StatusBadRequest {
+		t.Errorf("invited twice: %d", code)
+	}
+	code, c := create(5_000_00, "@bola", "@chidi", "@dayo")
+	if code != http.StatusOK || c["status"] != "forming" || len(c["members"].([]any)) != 4 || c["my_turn"] != float64(1) {
+		t.Fatalf("create: %d %v", code, c)
+	}
+	id := c["id"].(string)
+
+	if code, _ := ada.call("POST", "/v1/circles/"+id+"/start", nil, nil); code != http.StatusConflict {
+		t.Errorf("start with nobody joined: %d", code)
+	}
+	if code, _ := bola.call("POST", "/v1/circles/"+id+"/join", map[string]any{"pin": "000001"}, nil); code != http.StatusUnauthorized {
+		t.Errorf("join with a wrong PIN: %d", code)
+	}
+	if code, _ := bola.call("POST", "/v1/circles/"+id+"/join", map[string]any{"pin": "593816"}, nil); code != http.StatusOK {
+		t.Fatalf("bola joins: %d", code)
+	}
+	// Chidi turns on autopay but has no money; Dayo never answers.
+	if code, _ := chidi.call("POST", "/v1/circles/"+id+"/join", map[string]any{"pin": "604817", "autopay": true}, nil); code != http.StatusOK {
+		t.Fatalf("chidi joins: %d", code)
+	}
+	if code, _ := bola.call("POST", "/v1/circles/"+id+"/start", nil, nil); code != http.StatusConflict {
+		t.Errorf("a member starts it: %d", code)
+	}
+	code, c = ada.call("POST", "/v1/circles/"+id+"/start", nil, nil)
+	if code != http.StatusOK || c["status"] != "active" || c["round"] != float64(1) || c["rounds"] != float64(3) ||
+		c["pot"] != float64(15_000_00) || c["payout_to"] != "Ada (@ada)" {
+		t.Fatalf("start: %d %v", code, c)
+	}
+	if code, _ := dayo.call("GET", "/v1/circles/"+id, nil, nil); code != http.StatusOK {
+		t.Errorf("dayo can still see it: %d", code)
+	}
+	if code, _ := dayo.call("POST", "/v1/circles/"+id+"/pay", map[string]any{"pin": "715928"}, nil); code != http.StatusForbidden {
+		t.Errorf("dayo pays without joining: %d", code)
+	}
+
+	// Round 1 is due now. Chidi's autopay fails once, and isn't retried.
+	if n, err := s.RunCircleAutopays(context.Background()); err != nil || n != 1 {
+		t.Fatalf("autopay: %d %v", n, err)
+	}
+	if n, _ := s.RunCircleAutopays(context.Background()); n != 0 {
+		t.Errorf("autopay retried in the same round: %d", n)
+	}
+	_, n := chidi.call("GET", "/v1/me/notifications", nil, nil)
+	if first := n["notifications"].([]any)[0].(map[string]any); first["kind"] != "circle" ||
+		!strings.Contains(first["body"].(string), "too low") {
+		t.Errorf("chidi's notification = %v", first)
+	}
+
+	if code, c := ada.call("POST", "/v1/circles/"+id+"/pay", map[string]any{"pin": "482915"}, nil); code != http.StatusOK ||
+		c["collected"] != float64(5_000_00) {
+		t.Fatalf("ada pays: %d %v", code, c)
+	}
+	if code, _ := ada.call("POST", "/v1/circles/"+id+"/pay", map[string]any{"pin": "482915"}, nil); code != http.StatusConflict {
+		t.Errorf("ada pays twice: %d", code)
+	}
+	bola.call("POST", "/v1/circles/"+id+"/pay", map[string]any{"pin": "593816"}, nil)
+	if code, _ := chidi.call("POST", "/v1/circles/"+id+"/pay", map[string]any{"pin": "604817"}, nil); code != http.StatusUnprocessableEntity {
+		t.Errorf("chidi pays with no money: %d", code)
+	}
+	credit(t, srv, "S3", "9000000003", 20_000_00)
+	code, c = chidi.call("POST", "/v1/circles/"+id+"/pay", map[string]any{"pin": "604817"}, nil)
+	if code != http.StatusOK || c["round"] != float64(2) || c["paid_out"] != float64(15_000_00) || c["payout_to"] != "Bola (@bola)" {
+		t.Fatalf("round 1 pays out: %d %v", code, c)
+	}
+	// Ada had 20,000 less the ₦50 levy, put in 5,000 and took 15,000.
+	if _, w := ada.call("GET", "/v1/me/wallet", nil, nil); w["balance"] != float64(29_950_00) {
+		t.Errorf("ada balance = %v", w["balance"])
+	}
+	_, m := ada.call("GET", "/v1/me/insights", nil, nil)
+	if m["saved"] != float64(-10_000_00) || m["money_out"] != float64(0) {
+		t.Errorf("insights count the circle as saving: saved %v, out %v", m["saved"], m["money_out"])
+	}
+	if code, list := bola.call("GET", "/v1/circles", nil, nil); code != http.StatusOK || len(list["circles"].([]any)) != 1 {
+		t.Errorf("bola's circles: %d %v", code, list)
+	}
+	if code := ada.callStatus("POST", "/v1/circles/"+id+"/cancel"); code != http.StatusConflict {
+		t.Errorf("cancel an active circle: %d", code)
+	}
+}
+
+func (c *client) callStatus(method, path string) int {
+	c.t.Helper()
+	code, _ := c.call(method, path, nil, nil)
+	return code
+}
+
+func TestSpendAndSaveAndEarnings(t *testing.T) {
+	srv, sms := newServer(t)
+	ada := &client{t: t, srv: srv, sms: sms, device: "ada-phone"}
+	ada.signIn("08031234567", "482915")
+	credit(t, srv, "S1", "9000000001", 20_000_00)
+	_, pot := ada.call("POST", "/v1/savings", map[string]any{"kind": "goal", "name": "Rent"},
+		map[string]string{"Idempotency-Key": "pot-1"})
+
+	if code, _ := ada.call("PUT", "/v1/me/roundup", map[string]any{"pot_id": pot["id"], "step": 0, "percent": 0}, nil); code != http.StatusBadRequest {
+		t.Errorf("neither: %d", code)
+	}
+	if code, _ := ada.call("PUT", "/v1/me/roundup", map[string]any{"pot_id": pot["id"], "percent": 11}, nil); code != http.StatusBadRequest {
+		t.Errorf("over 10%%: %d", code)
+	}
+	code, ru := ada.call("PUT", "/v1/me/roundup", map[string]any{"pot_id": pot["id"], "step": 0, "percent": 5}, nil)
+	if code != http.StatusOK || ru["percent"] != float64(5) || ru["step"] != float64(0) {
+		t.Fatalf("spend & save: %d %v", code, ru)
+	}
+	// ₦1,000 of airtime earns ₦20 cashback and saves ₦50.
+	code, pay := ada.call("POST", "/v1/bills/payments", map[string]any{"biller_id": "mtn-airtime", "customer": "08031234567",
+		"amount": 1_000_00, "pin": "482915"}, map[string]string{"Idempotency-Key": "bill-1"})
+	if code != http.StatusOK {
+		t.Fatalf("airtime: %d %v", code, pay)
+	}
+	_, list := ada.call("GET", "/v1/savings", nil, nil)
+	if got := list["pots"].([]any)[0].(map[string]any)["balance"]; got != float64(50_00) {
+		t.Errorf("pot after spend & save = %v", got)
+	}
+	code, e := ada.call("GET", "/v1/me/earnings", nil, nil)
+	if code != http.StatusOK || e["today"] != float64(20_00) || e["month"] != float64(20_00) ||
+		e["by_source"].(map[string]any)["cashback"] != float64(20_00) {
+		t.Errorf("earnings: %d %v", code, e)
+	}
+}
+
+func TestReportWrongAccountAndScam(t *testing.T) {
+	srv, sms := newServer(t)
+	ada := &client{t: t, srv: srv, sms: sms, device: "ada-phone"}
+	ada.signIn("08031234567", "482915")
+	credit(t, srv, "S1", "9000000001", 20_000_00)
+	_, tr := ada.call("POST", "/v1/transfers", map[string]any{"bank_code": "058", "account_number": "0123456781",
+		"amount": 5_000_00, "pin": "482915"}, map[string]string{"Idempotency-Key": "t-1"})
+	code, d := ada.call("POST", "/v1/disputes", map[string]any{"ref": tr["id"], "reason": "wrong_account"}, nil)
+	if code != http.StatusOK || d["reason"] != "wrong_account" {
+		t.Fatalf("wrong account: %d %v", code, d)
+	}
+	_, n := ada.call("GET", "/v1/me/notifications", nil, nil)
+	if first := n["notifications"].([]any)[0].(map[string]any); !strings.Contains(first["body"].(string), "receiving bank") {
+		t.Errorf("notification = %v", first)
 	}
 }

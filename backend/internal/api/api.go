@@ -29,6 +29,7 @@ import (
 	"avora/backend/internal/auth"
 	"avora/backend/internal/bills"
 	"avora/backend/internal/cards"
+	"avora/backend/internal/circles"
 	"avora/backend/internal/disputes"
 	"avora/backend/internal/inbound"
 	"avora/backend/internal/insights"
@@ -60,6 +61,7 @@ type Server struct {
 	Cards     *cards.Service
 	Schedules *schedules.Service
 	Splits    *splits.Service
+	Circles   *circles.Service
 	Disputes  *disputes.Service
 	// Sandbox turns on test-only routes, such as making a card payment.
 	Sandbox       bool
@@ -126,6 +128,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/splits/{id}", s.signedIn(s.getSplit))
 	mux.HandleFunc("POST /v1/splits/{id}/pay", s.signedIn(s.paySplit))
 	mux.HandleFunc("POST /v1/splits/{id}/decline", s.signedIn(s.declineSplit))
+	mux.HandleFunc("GET /v1/circles", s.signedIn(s.listCircles))
+	mux.HandleFunc("POST /v1/circles", s.signedIn(s.createCircle))
+	mux.HandleFunc("GET /v1/circles/{id}", s.signedIn(s.getCircle))
+	mux.HandleFunc("POST /v1/circles/{id}/join", s.signedIn(s.joinCircle))
+	mux.HandleFunc("POST /v1/circles/{id}/decline", s.signedIn(s.declineCircle))
+	mux.HandleFunc("POST /v1/circles/{id}/start", s.signedIn(s.startCircle))
+	mux.HandleFunc("POST /v1/circles/{id}/cancel", s.signedIn(s.cancelCircle))
+	mux.HandleFunc("POST /v1/circles/{id}/autopay", s.signedIn(s.circleAutopay))
+	mux.HandleFunc("POST /v1/circles/{id}/pay", s.signedIn(s.payCircle))
+	mux.HandleFunc("GET /v1/me/earnings", s.signedIn(s.earnings))
 	if s.Sandbox {
 		mux.HandleFunc("POST /v1/sandbox/cards/{id}/charge", s.signedIn(s.sandboxCharge))
 		mux.HandleFunc("POST /v1/sandbox/schedules/{id}/run", s.signedIn(s.sandboxRunSchedule))
@@ -758,7 +770,7 @@ func (s *Server) setRoundUp(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	ru, err := s.Savings.SetRoundUp(r.Context(), principal(r).WalletID, body.PotID, body.Step)
+	ru, err := s.Savings.SetRoundUp(r.Context(), principal(r).WalletID, body.PotID, body.Step, body.Percent)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -1172,6 +1184,16 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, splits.ErrSettled):
 		writeError(w, http.StatusConflict, "split_settled", "You've already paid or declined this.")
 	case errors.Is(err, schedules.ErrInvalid), errors.Is(err, splits.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "invalid_request", friendly(err))
+	case errors.Is(err, circles.ErrNotFound):
+		writeError(w, http.StatusNotFound, "circle_not_found", "We couldn't find that circle.")
+	case errors.Is(err, circles.ErrNotMember):
+		writeError(w, http.StatusForbidden, "not_member", "You haven't joined this circle.")
+	case errors.Is(err, circles.ErrPaid):
+		writeError(w, http.StatusConflict, "circle_paid", "You've already paid for this round.")
+	case errors.Is(err, circles.ErrState):
+		writeError(w, http.StatusConflict, "circle_state", friendly(err))
+	case errors.Is(err, circles.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_request", friendly(err))
 	case errors.Is(err, cards.ErrNotFound):
 		writeError(w, http.StatusNotFound, "card_not_found", "We couldn't find that card.")

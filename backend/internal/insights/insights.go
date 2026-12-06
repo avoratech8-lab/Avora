@@ -119,13 +119,23 @@ func bucket(j journal) string {
 			return "avora"
 		}
 		return ""
-	case "savings_deposit", "savings_withdraw", "cashback":
+	case "savings_deposit", "savings_withdraw", "circle_contribution", "circle_payout", "cashback", "referral_reward":
 		return ""
 	}
 	if j.net < 0 {
 		return "other"
 	}
 	return ""
+}
+
+// isSaving is money moving between the wallet and savings: pots and
+// savings circles.
+func isSaving(kind string) bool {
+	switch kind {
+	case "savings_deposit", "savings_withdraw", "circle_contribution", "circle_payout":
+		return true
+	}
+	return false
 }
 
 func isRefund(kind string) bool { return kind == "transfer_refund" || kind == "bill_refund" }
@@ -152,7 +162,7 @@ func (s *Service) Month(ctx context.Context, wallet int64, start time.Time) (Mon
 				c.Count++
 			}
 			m.Days[j.at.In(Lagos).Day()-1] -= j.net
-		case j.kind == "savings_deposit" || j.kind == "savings_withdraw":
+		case isSaving(j.kind):
 			m.Saved -= j.net
 		case j.net > 0:
 			m.MoneyIn += j.net
@@ -267,4 +277,54 @@ func (s *Service) Alert(ctx context.Context, wallet int64) error {
 		}
 	}
 	return nil
+}
+
+// Earned is money Avora paid the customer: cashback, savings profit share
+// and invite rewards.
+type Earned struct {
+	Today    int64            `json:"today"`
+	Month    int64            `json:"month"`
+	AllTime  int64            `json:"all_time"`
+	BySource map[string]int64 `json:"by_source"` // all time: cashback, profit, referrals
+	MonthBy  map[string]int64 `json:"month_by"`  // this month, the same keys
+}
+
+var earnedKinds = map[string]string{"cashback": "cashback", "savings_profit": "profit", "referral_reward": "referrals"}
+
+// Earnings totals what Avora has paid into the wallet and its savings pots,
+// today and this month in Lagos time, and since the account opened.
+func (s *Service) Earnings(ctx context.Context, wallet int64) (Earned, error) {
+	now := s.Now().In(Lagos)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, Lagos)
+	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, Lagos)
+	rows, err := s.db.Query(ctx, `
+		select j.kind,
+			coalesce(sum(-e.amount) filter (where e.created_at >= $2), 0),
+			coalesce(sum(-e.amount) filter (where e.created_at >= $3), 0),
+			coalesce(sum(-e.amount), 0)
+		from entries e join journals j on j.id = e.journal_id
+		where j.kind in ('cashback', 'savings_profit', 'referral_reward')
+		  and (e.account_id = $1 or e.account_id in (select account_id from savings_pots where wallet_account_id = $1))
+		group by j.kind`, wallet, today, month)
+	if err != nil {
+		return Earned{}, err
+	}
+	defer rows.Close()
+	e := Earned{BySource: map[string]int64{}, MonthBy: map[string]int64{}}
+	for _, k := range earnedKinds {
+		e.BySource[k], e.MonthBy[k] = 0, 0
+	}
+	for rows.Next() {
+		var kind string
+		var d, m, all int64
+		if err := rows.Scan(&kind, &d, &m, &all); err != nil {
+			return Earned{}, err
+		}
+		e.Today += d
+		e.Month += m
+		e.AllTime += all
+		e.BySource[earnedKinds[kind]] += all
+		e.MonthBy[earnedKinds[kind]] += m
+	}
+	return e, rows.Err()
 }
