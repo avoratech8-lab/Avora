@@ -713,4 +713,34 @@ void main() {
     final (_, firstBill) = await api.claimRewardTask('first_bill');
     expect(firstBill.voucher, 10000);
   });
+
+  test('goal pots grow every day, and auto-save sweeps spare money each evening', () async {
+    final goal = await api.createPot(kind: PotKind.goal, name: 'Rainy day', amount: 3650000, idempotencyKey: 'g');
+    final locked = await api.createPot(
+      kind: PotKind.locked,
+      name: 'Rent',
+      lockDays: 90,
+      amount: 1000000,
+      idempotencyKey: 'l',
+    );
+    await api.savings(); // today starts the clock
+    now = now.add(const Duration(days: 2));
+    var pots = {for (final p in (await api.savings()).$1) p.id: p};
+    // ₦36,500 at 8% a year is ₦8 a day; locked plans wait for the month.
+    expect(pots[goal.id]!.profitEarned, 800 + 800);
+    expect(pots[goal.id]!.profitLastDay, 800);
+    expect(pots[locked.id]!.profitEarned, 0);
+
+    await expectLater(api.setAutoSave(potId: locked.id, keep: 0), throwsA(isA<ApiException>()));
+    await api.setAutoSave(potId: goal.id, keep: 100000);
+    final before = (await api.wallet()).balance; // midday: nothing moves yet
+    expect(before, greaterThan(100000 + AutoSave.minSweep));
+    now = DateTime(now.year, now.month, now.day, 21, 30);
+    expect((await api.wallet()).balance, 100000);
+    pots = {for (final p in (await api.savings()).$1) p.id: p};
+    expect(pots[goal.id]!.balance, 3650000 + 1600 + before - 100000);
+    expect((await api.wallet()).balance, 100000); // once a night
+    expect((await api.autoSave()).keep, 100000);
+    expect((await api.setAutoSave(potId: '', keep: 0)).on, isFalse);
+  });
 }

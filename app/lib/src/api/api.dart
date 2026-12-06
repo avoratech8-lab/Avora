@@ -123,6 +123,13 @@ abstract class AvoraApi {
 
   Future<RoundUp> roundUp();
 
+  /// The nightly sweep of spare wallet money into a goal pot.
+  Future<AutoSave> autoSave();
+
+  /// Turns auto-save on into [potId], keeping [keep] in the wallet, or off
+  /// when [potId] is empty.
+  Future<AutoSave> setAutoSave({required String potId, required int keep});
+
   /// Turns round-ups and spend & save on into a goal pot, or both off when
   /// [potId] is ''. A [step] of 0 saves only the [percent].
   Future<RoundUp> setRoundUp({required String potId, required int step, int percent = 0});

@@ -478,6 +478,13 @@ class HttpAvoraApi implements AvoraApi {
   Future<Earnings> earnings() async => Earnings.fromJson(await _call('GET', '/v1/me/earnings'));
 
   @override
+  Future<AutoSave> autoSave() async => AutoSave.fromJson(await _call('GET', '/v1/me/autosave'));
+
+  @override
+  Future<AutoSave> setAutoSave({required String potId, required int keep}) async =>
+      AutoSave.fromJson(await _call('PUT', '/v1/me/autosave', body: {'pot_id': potId, 'keep': keep}));
+
+  @override
   Future<RewardsSummary> rewards() async => RewardsSummary.fromJson(await _call('GET', '/v1/rewards'));
 
   @override

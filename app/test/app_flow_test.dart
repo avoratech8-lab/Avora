@@ -4,7 +4,9 @@ import 'package:avora/src/app.dart';
 import 'package:avora/src/credentials.dart';
 import 'package:avora/src/pay_code.dart';
 import 'package:avora/src/recipients.dart';
+import 'package:avora/src/money.dart';
 import 'package:avora/src/screens/send_screen.dart';
+import 'package:avora/src/screens/wealth_screens.dart';
 import 'package:avora/src/security.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,6 +41,13 @@ class FakeBiometrics implements Biometrics {
     asked++;
     return true;
   }
+}
+
+/// Scrolls the visible page until [f] is on screen and clear of the bars.
+Future<void> scrollTo(WidgetTester tester, Finder f) async {
+  await tester.scrollUntilVisible(f, 200, scrollable: find.byType(Scrollable).first);
+  await tester.ensureVisible(f);
+  await tester.pumpAndSettle();
 }
 
 /// Activity opens from "See all" under Home's recent activity.
@@ -247,6 +256,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('pot-create')));
     await tester.pumpAndSettle();
+    await scrollTo(tester, find.text('Rent'));
     expect(find.text('Rent'), findsOneWidget);
     expect(find.text('10% of ₦100,000.00'), findsOneWidget);
 
@@ -265,7 +275,12 @@ void main() {
 
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('savings-total'), skipOffstage: false), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('savings-total')),
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.byKey(const Key('savings-total')), findsOneWidget);
     expect((await api.wallet()).balance, DemoAvoraApi.welcomeCredit - 1500000);
   });
 
@@ -277,6 +292,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Savings').last);
     await tester.pumpAndSettle();
+    await scrollTo(tester, find.text('School fees'));
     await tester.tap(find.text('School fees'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('pot-break')));
@@ -890,6 +906,7 @@ void main() {
 
     await tester.tap(find.text('Savings').last);
     await tester.pumpAndSettle();
+    await scrollTo(tester, find.byKey(const Key('savings-circles')));
     await tester.tap(find.byKey(const Key('savings-circles')));
     await tester.pumpAndSettle();
     expect(find.text('Ajo, without the worry'), findsOneWidget);
@@ -1043,5 +1060,40 @@ void main() {
     await typeOnPad(tester, '135790');
     expect(find.text('Successful'), findsOneWidget);
     expect((await api.rewards()).vouchers, isEmpty);
+  });
+
+  testWidgets('see how savings grow, and turn on auto-save', (tester) async {
+    final (api, creds, recipients) = await demo();
+    await signedIn(api);
+    await api.createPot(kind: PotKind.goal, name: 'Rainy day', amount: 1000000, idempotencyKey: 'g');
+    await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Savings').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Goal pots grow every day'), findsOneWidget);
+
+    await tester.scrollUntilVisible(find.byKey(const Key('growth')), 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.byKey(const Key('growth')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('growth')));
+    await tester.pumpAndSettle();
+    // ₦50,000 and ₦20,000 a month for a year: ₦270,000 in, plus profit.
+    expect(
+      find.text('You put in ₦270,000.00 · profit ${formatNaira(growDaily(5000000, 2000000, 12, 800) - 27000000)}'),
+      findsOneWidget,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(find.byKey(const Key('autosave')), 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.byKey(const Key('autosave')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('autosave')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('autosave-keep')), '10000');
+    await tester.tap(find.byKey(const Key('autosave-save')));
+    await tester.pumpAndSettle();
+    expect(find.text('Auto-save is on'), findsOneWidget);
+    expect((await api.autoSave()).keep, 1000000);
   });
 }

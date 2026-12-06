@@ -115,6 +115,7 @@ class DemoAvoraApi implements AvoraApi {
   @override
   Future<Wallet> wallet() async {
     final u = _me;
+    _nightly(u);
     return Wallet(id: u.id, accountNumber: u.accountNumber, balance: u.balance);
   }
 
@@ -400,6 +401,7 @@ class DemoAvoraApi implements AvoraApi {
   @override
   Future<(List<SavingsPot>, SavingsRates)> savings() async {
     final u = _me;
+    _nightly(u);
     final pots = u.pots.values.toList()
       ..sort((a, b) => a.open == b.open ? b.createdAt.compareTo(a.createdAt) : (a.open ? -1 : 1));
     return (pots, rates);
@@ -413,7 +415,52 @@ class DemoAvoraApi implements AvoraApi {
     u.lines.add(StatementLine(kind: kind, description: description, ref: ref, amount: -fromWallet, at: _now()));
   }
 
-  SavingsPot _pot(SavingsPot p, {int? balance, int? profit, bool? open}) => SavingsPot(
+  /// Like the backend's nightly job: the evening auto-save sweep, then a
+  /// day's profit on goal pots for each day that has ended since the last
+  /// run.
+  void _nightly(_DemoUser u) {
+    final now = _now();
+    final today = DateTime(now.year, now.month, now.day);
+    final a = u.autoSave;
+    final pot = u.pots[a.potId];
+    if (a.on && pot != null && pot.open && now.hour >= 21 && u.sweptOn != today) {
+      final amount = u.balance - a.keep;
+      if (amount >= AutoSave.minSweep) {
+        u.sweptOn = today;
+        _move(u, amount, 'savings_deposit', 'Auto-saved to ${pot.name}', pot.id);
+        u.pots[pot.id] = _pot(pot, balance: pot.balance + amount);
+        _notify(u, 'savings', 'Auto-saved ${formatNaira(amount)}', 'Moved to ${pot.name}. It earns profit every day.');
+      }
+    }
+    var day = u.profitDay ?? today;
+    while (day.isBefore(today)) {
+      for (final p in u.pots.values.toList()) {
+        if (!p.open || p.kind != PotKind.goal || p.balance <= 0) continue;
+        final share = p.balance * rates.goalBps ~/ 10000 ~/ 365;
+        u.pots[p.id] = _pot(p, balance: p.balance + share, profit: p.profitEarned + share, lastDay: share);
+      }
+      day = DateTime(day.year, day.month, day.day + 1);
+    }
+    u.profitDay = today;
+  }
+
+  @override
+  Future<AutoSave> autoSave() async => _me.autoSave;
+
+  @override
+  Future<AutoSave> setAutoSave({required String potId, required int keep}) async {
+    final u = _me;
+    if (potId.isEmpty) return u.autoSave = const AutoSave();
+    final p = u.pots[potId];
+    if (p == null || !p.open) throw ApiException('not_found', 'Not found.', status: 404);
+    if (p.kind != PotKind.goal) {
+      throw ApiException('invalid_request', 'Auto-save goes into a goal pot, not a locked plan.', status: 400);
+    }
+    if (keep < 0) throw ApiException('invalid_request', 'The amount to keep must be ₦0 or more.', status: 400);
+    return u.autoSave = AutoSave(potId: potId, keep: keep);
+  }
+
+  SavingsPot _pot(SavingsPot p, {int? balance, int? profit, bool? open, int? lastDay}) => SavingsPot(
     id: p.id,
     kind: p.kind,
     name: p.name,
@@ -425,6 +472,7 @@ class DemoAvoraApi implements AvoraApi {
     expectedRateBps: p.expectedRateBps,
     open: open ?? p.open,
     createdAt: p.createdAt,
+    profitLastDay: lastDay ?? p.profitLastDay,
   );
 
   @override
@@ -547,6 +595,7 @@ class DemoAvoraApi implements AvoraApi {
     for (final p in u.pots.values.toList()) {
       if (!p.open || p.balance <= 0) continue;
       final share = p.balance * p.expectedRateBps ~/ 10000 ~/ 12;
+      // Goal pots also earn daily; this button stands in for a month of it.
       u.pots[p.id] = _pot(p, balance: p.balance + share, profit: p.profitEarned + share);
     }
   }
@@ -2285,6 +2334,9 @@ class _DemoUser {
   DateTime? lastCheckin; // the day
   int streak = 0;
   final claimed = <String>{};
+  var autoSave = const AutoSave();
+  DateTime? sweptOn; // the day auto-save last ran
+  DateTime? profitDay; // daily profit is shared up to (not including) this day
 }
 
 class _DemoMember {

@@ -294,6 +294,7 @@ class SavingsPot {
     required this.expectedRateBps,
     required this.open,
     required this.createdAt,
+    this.profitLastDay = 0,
   });
 
   factory SavingsPot.fromJson(Map<String, dynamic> j) => SavingsPot(
@@ -308,6 +309,7 @@ class SavingsPot {
     expectedRateBps: j['expected_rate_bps'] as int? ?? 0,
     open: j['status'] != 'closed',
     createdAt: DateTime.parse(j['created_at'] as String),
+    profitLastDay: j['profit_last_day'] as int? ?? 0,
   );
 
   final String id;
@@ -321,6 +323,7 @@ class SavingsPot {
   final int expectedRateBps;
   final bool open;
   final DateTime createdAt;
+  final int profitLastDay; // goal pots: yesterday's profit share
 
   bool isMatured(DateTime now) => maturesAt == null || !now.isBefore(maturesAt!);
   double get progress => target <= 0 ? 0 : (balance / target).clamp(0, 1).toDouble();
@@ -1374,4 +1377,20 @@ class RewardsSummary {
 
   /// The prize the next check-in pays.
   RewardPrize get nextPrize => checkinPrizes[checkedInToday ? streak % 7 : streak % 7];
+}
+
+/// Each evening, wallet money above [keep] moves into a goal pot.
+class AutoSave {
+  const AutoSave({this.potId = '', this.keep = 0});
+
+  factory AutoSave.fromJson(Map<String, dynamic> j) =>
+      AutoSave(potId: j['pot_id'] as String? ?? '', keep: j['keep'] as int? ?? 0);
+
+  final String potId; // '' when off
+  final int keep;
+
+  bool get on => potId.isNotEmpty;
+
+  /// The smallest sweep: less than this stays in the wallet.
+  static const minSweep = 10000;
 }
