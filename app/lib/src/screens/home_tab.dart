@@ -14,6 +14,7 @@ import '../ui/widgets.dart';
 import 'all_services_screen.dart';
 import 'avora_pay_screens.dart';
 import 'bills_screens.dart';
+import 'bulk_airtime_screen.dart';
 import 'earnings_screen.dart';
 import 'notifications_screen.dart';
 import 'profile_screen.dart';
@@ -191,7 +192,38 @@ class _HomeTabState extends State<HomeTab> {
               _ClaimTag(onTap: () => _go(ProfileScreen(initial: shell.profile))),
             ],
             const SizedBox(height: 16),
-            const _PromoCard(),
+            _Discover(
+              cards: [
+                _Promo(
+                  'Up to 6% back on airtime and data',
+                  'Plus a daily check-in streak and vouchers off your bills.',
+                  Icons.card_giftcard_rounded,
+                  const [Color(0xFFFF8A1F), Color(0xFFE8590C)],
+                  () => shell.showTab(ShellScreenState.rewardsTab),
+                ),
+                _Promo(
+                  'Savings that grow every day',
+                  'Profit added daily to goal pots. Take it out any time.',
+                  Icons.trending_up_rounded,
+                  const [Color(0xFF0F766E), Color(0xFF115E59)],
+                  () => shell.showTab(ShellScreenState.savingsTab),
+                ),
+                _Promo(
+                  'Airtime for the whole family',
+                  'Up to 10 numbers, any network, one PIN.',
+                  Icons.groups_rounded,
+                  const [Color(0xFF7C3AED), Color(0xFF5B21B6)],
+                  () => _go(const BulkAirtimeScreen()),
+                ),
+                _Promo(
+                  'Your money never gets lost',
+                  'If a transfer or bill fails, we refund you automatically, fee included.',
+                  Icons.verified_user_rounded,
+                  const [Color(0xFF1C7BF2), Color(0xFF071A52)],
+                  null,
+                ),
+              ],
+            ),
             const SizedBox(height: 24),
             Row(
               children: [
@@ -266,12 +298,19 @@ class _EarnedStripState extends State<_EarnedStrip> {
             children: [
               Icon(Icons.savings_outlined, size: 20, color: theme.colorScheme.primary),
               const SizedBox(width: 10),
-              Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
-              if (e.today > 0)
-                Text(
-                  '+${formatNaira(e.today)} today',
-                  style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(text, style: theme.textTheme.bodyMedium),
+                    if (e.today > 0)
+                      Text(
+                        '+${formatNaira(e.today)} today',
+                        style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary),
+                      ),
+                  ],
                 ),
+              ),
               const Icon(Icons.chevron_right_rounded),
             ],
           ),
@@ -406,92 +445,102 @@ class _BalanceCard extends StatelessWidget {
     final theme = Theme.of(context);
     final white70 = Colors.white.withValues(alpha: 0.75);
     return Container(
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         gradient: Brand.cardGradient,
         borderRadius: BorderRadius.circular(24),
         boxShadow: [BoxShadow(color: Brand.blue.withValues(alpha: 0.3), blurRadius: 24, offset: const Offset(0, 10))],
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.shield_outlined, size: 16, color: white70),
-              const SizedBox(width: 6),
-              Text('Available balance', style: theme.textTheme.bodyMedium?.copyWith(color: white70)),
-              const SizedBox(width: 4),
-              InkWell(
-                onTap: onToggle,
-                customBorder: const CircleBorder(),
-                child: Padding(
-                  padding: const EdgeInsets.all(6),
-                  child: Icon(
-                    hidden ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                    size: 18,
-                    color: white70,
-                    semanticLabel: hidden ? 'Show balance' : 'Hide balance',
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              hidden ? '₦ • • • • •' : formatNaira(wallet.balance),
-              key: const Key('balance'),
-              style: theme.textTheme.displaySmall?.copyWith(color: Colors.white),
-            ),
-          ),
-          const SizedBox(height: 14),
-          InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: () async {
-              await Clipboard.setData(ClipboardData(text: wallet.accountNumber));
-              if (context.mounted) showMessage(context, 'Account number copied');
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'TAJBank · ${wallet.accountNumber}',
-                    style: theme.textTheme.labelMedium?.copyWith(color: Colors.white),
-                  ),
-                  const SizedBox(width: 8),
-                  const Icon(Icons.copy_rounded, size: 14, color: Colors.white),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 18),
-          Row(
-            children: [
-              Expanded(
-                child: _CardButton(icon: Icons.add_rounded, label: 'Add money', onTap: onAdd, filled: false),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _CardButton(
-                  key: const Key('send'),
-                  icon: Icons.north_east_rounded,
-                  label: 'Send',
-                  onTap: onSend,
-                  filled: true,
-                ),
-              ),
-            ],
-          ),
-        ],
+      child: CustomPaint(
+        painter: _Rings(),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+          child: _balanceBody(context, theme, white70),
+        ),
       ),
+    );
+  }
+
+  Widget _balanceBody(BuildContext context, ThemeData theme, Color white70) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(Icons.shield_outlined, size: 16, color: white70),
+            const SizedBox(width: 6),
+            Text('Available balance', style: theme.textTheme.bodyMedium?.copyWith(color: white70)),
+            const SizedBox(width: 4),
+            InkWell(
+              onTap: onToggle,
+              customBorder: const CircleBorder(),
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Icon(
+                  hidden ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                  size: 18,
+                  color: white70,
+                  semanticLabel: hidden ? 'Show balance' : 'Hide balance',
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            hidden ? '₦ • • • • •' : formatNaira(wallet.balance),
+            key: const Key('balance'),
+            style: theme.textTheme.displaySmall?.copyWith(color: Colors.white),
+          ),
+        ),
+        const SizedBox(height: 14),
+        InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () async {
+            await Clipboard.setData(ClipboardData(text: wallet.accountNumber));
+            if (context.mounted) showMessage(context, 'Account number copied');
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'TAJBank · ${wallet.accountNumber}',
+                  style: theme.textTheme.labelMedium?.copyWith(color: Colors.white),
+                ),
+                const SizedBox(width: 8),
+                const Icon(Icons.copy_rounded, size: 14, color: Colors.white),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 18),
+        Row(
+          children: [
+            Expanded(
+              child: _CardButton(icon: Icons.add_rounded, label: 'Add money', onTap: onAdd, filled: false),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _CardButton(
+                key: const Key('send'),
+                icon: Icons.north_east_rounded,
+                label: 'Send',
+                onTap: onSend,
+                filled: true,
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -550,6 +599,13 @@ class _QuickActions extends StatelessWidget {
 
   final List<_Action> actions;
 
+  static Color _color(_Action a) => Brand.service(switch (a.label) {
+    'To Avora' => 'avora',
+    'To bank' => 'bank',
+    'More' => 'government',
+    final l => l.toLowerCase(),
+  });
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -581,10 +637,10 @@ class _QuickActions extends StatelessWidget {
                         width: 48,
                         height: 48,
                         decoration: BoxDecoration(
-                          color: theme.colorScheme.primary.withValues(alpha: 0.1),
+                          color: _color(a).withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(16),
                         ),
-                        child: Icon(a.icon, color: theme.colorScheme.primary),
+                        child: Icon(a.icon, color: _color(a)),
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -699,37 +755,119 @@ class _SendAgain extends StatelessWidget {
   }
 }
 
-class _PromoCard extends StatelessWidget {
-  const _PromoCard();
+class _Promo {
+  const _Promo(this.title, this.body, this.icon, this.colors, this.onTap);
+
+  final String title;
+  final String body;
+  final IconData icon;
+  final List<Color> colors;
+  final VoidCallback? onTap;
+}
+
+/// What's new and what Avora does better, one swipe at a time.
+class _Discover extends StatefulWidget {
+  const _Discover({required this.cards});
+
+  final List<_Promo> cards;
+
+  @override
+  State<_Discover> createState() => _DiscoverState();
+}
+
+class _DiscoverState extends State<_Discover> {
+  final _page = PageController(viewportFraction: 0.92);
+  int _at = 0;
+
+  @override
+  void dispose() {
+    _page.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: Brand.orange.withValues(alpha: theme.brightness == Brightness.dark ? 0.15 : 0.45),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Your money never gets lost', style: theme.textTheme.titleSmall),
-                const SizedBox(height: 4),
-                Text(
-                  "If a transfer or bill fails, we refund you automatically, fee included. No calls, no forms.",
-                  style: theme.textTheme.bodySmall,
+    return Column(
+      key: const Key('discover'),
+      children: [
+        SizedBox(
+          height: 128,
+          child: PageView(
+            controller: _page,
+            padEnds: false,
+            onPageChanged: (i) => setState(() => _at = i),
+            children: [
+              for (final c in widget.cards)
+                Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: Material(
+                    borderRadius: BorderRadius.circular(20),
+                    clipBehavior: Clip.antiAlias,
+                    child: Ink(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: c.colors,
+                        ),
+                      ),
+                      child: InkWell(
+                        onTap: c.onTap,
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      c.title,
+                                      maxLines: 2,
+                                      style: theme.textTheme.titleSmall?.copyWith(color: Colors.white),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      c.body,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodySmall?.copyWith(color: Colors.white70),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Icon(c.icon, size: 44, color: Colors.white.withValues(alpha: 0.9)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
-              ],
-            ),
+            ],
           ),
-          const SizedBox(width: 12),
-          Icon(Icons.verified_user_rounded, size: 40, color: theme.colorScheme.primary),
-        ],
-      ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            for (var i = 0; i < widget.cards.length; i++)
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                margin: const EdgeInsets.symmetric(horizontal: 3),
+                width: i == _at ? 18 : 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: i == _at ? theme.colorScheme.primary : theme.colorScheme.outlineVariant,
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              ),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -787,4 +925,30 @@ class _Empty extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Soft rings in the balance card's corner, after the logo's orbit.
+class _Rings extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = Offset(size.width * 0.92, size.height * 0.05);
+    for (final (r, a) in [(70.0, 0.10), (120.0, 0.07), (175.0, 0.05)]) {
+      canvas.drawCircle(
+        c,
+        r,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 18
+          ..color = Colors.white.withValues(alpha: a),
+      );
+    }
+    canvas.drawCircle(
+      Offset(size.width * 0.05, size.height * 1.05),
+      60,
+      Paint()..color = Brand.orange.withValues(alpha: 0.18),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_Rings old) => false;
 }

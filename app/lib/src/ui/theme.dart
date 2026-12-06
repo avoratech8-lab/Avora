@@ -16,6 +16,30 @@ abstract final class Brand {
   static const danger = Color(0xFFD64545);
   static const warning = Color(0xFFE8A317);
 
+  /// One accent per service, so the grids read at a glance. Each is dark
+  /// enough for an icon on its own 12% tint.
+  static const serviceColors = <String, Color>{
+    'avora': blue,
+    'bank': Color(0xFF0F766E),
+    'airtime': Color(0xFFD97706),
+    'data': Color(0xFF7C3AED),
+    'electricity': Color(0xFFEA580C),
+    'tv': Color(0xFFDB2777),
+    'internet': Color(0xFF0891B2),
+    'education': Color(0xFF4F46E5),
+    'betting': Color(0xFFD64545),
+    'water': Color(0xFF0284C7),
+    'transport': Color(0xFF65A30D),
+    'government': Color(0xFF475569),
+    'insurance': Color(0xFF9333EA),
+    'bulk-airtime': Color(0xFFD97706),
+    'circles': Color(0xFF0F766E),
+    'earnings': Color(0xFFEA580C),
+    'invite': Color(0xFFDB2777),
+  };
+
+  static Color service(String id) => serviceColors[id] ?? blue;
+
   static const cardGradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,

@@ -322,10 +322,10 @@ class _Section extends StatelessWidget {
                             width: 46,
                             height: 46,
                             decoration: BoxDecoration(
-                              color: Brand.blue.withValues(alpha: 0.10),
+                              color: Brand.service(s.id).withValues(alpha: 0.12),
                               borderRadius: BorderRadius.circular(14),
                             ),
-                            child: Icon(s.icon, color: theme.colorScheme.primary),
+                            child: Icon(s.icon, color: Brand.service(s.id)),
                           ),
                           const SizedBox(height: 6),
                           Text(
