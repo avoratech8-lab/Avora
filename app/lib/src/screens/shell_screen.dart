@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../api/models.dart';
@@ -7,6 +9,7 @@ import 'cards_tab.dart';
 import 'home_tab.dart';
 import 'profile_tab.dart';
 import 'savings_screens.dart';
+import 'tap_screens.dart';
 
 /// The signed-in app: Home, Savings, Cards, Activity and Me tabs sharing one copy
 /// of the wallet and statement.
@@ -30,6 +33,7 @@ class ShellScreenState extends State<ShellScreen> {
   Object? error;
 
   bool _started = false;
+  StreamSubscription<String>? _taps;
 
   @override
   void didChangeDependencies() {
@@ -44,6 +48,21 @@ class ShellScreenState extends State<ShellScreen> {
       loading = false;
     }
     refresh();
+    // An Avora sticker tapped with the app closed, or while it's open on
+    // another screen: go straight to paying it.
+    final nfc = AppScope.of(context).nfc;
+    _taps = nfc.launches.listen((t) {
+      if (mounted) openTappedCode(context, t);
+    });
+    nfc.takeLaunch().then((t) {
+      if (t != null && mounted) openTappedCode(context, t);
+    });
+  }
+
+  @override
+  void dispose() {
+    _taps?.cancel();
+    super.dispose();
   }
 
   Future<void> refresh() async {

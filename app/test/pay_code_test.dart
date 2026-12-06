@@ -28,4 +28,13 @@ void main() {
     expect(text, startsWith('Please send me ₦5,000.00 for lunch.'));
     expect(text, contains('Account number: 9012345678'));
   });
+
+  test('carries an Avora tag so Avora payers pay free and instant', () {
+    const c = PayCode(bankCode: '302', accountNumber: '9012345678', tag: 'ada');
+    expect(c.encode(), contains('tag=ada'));
+    expect(PayCode.parse(c.encode())!.tag, 'ada');
+    expect(PayCode.parse('avora:pay?account=9012345678&tag=Ada_1')!.tag, 'ada_1');
+    expect(PayCode.parse('avora:pay?account=9012345678&tag=1ada')!.tag, '');
+    expect(PayCode.parse('avora:pay?account=9012345678&tag=a%20b')!.tag, '');
+  });
 }

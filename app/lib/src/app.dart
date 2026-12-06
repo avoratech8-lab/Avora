@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'api/api.dart';
 import 'credentials.dart';
+import 'nfc.dart';
 import 'preferences.dart';
 import 'recipients.dart';
 import 'screens/lock_screen.dart';
@@ -19,6 +20,7 @@ class AppScope extends InheritedWidget {
     required this.recipients,
     required this.security,
     required this.preferences,
+    required this.nfc,
     required super.child,
   });
 
@@ -27,6 +29,7 @@ class AppScope extends InheritedWidget {
   final RecentRecipients recipients;
   final Security security;
   final Preferences preferences;
+  final Nfc nfc;
 
   static AppScope of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<AppScope>()!;
 
@@ -36,7 +39,8 @@ class AppScope extends InheritedWidget {
       credentials != old.credentials ||
       recipients != old.recipients ||
       security != old.security ||
-      preferences != old.preferences;
+      preferences != old.preferences ||
+      nfc != old.nfc;
 }
 
 class AvoraApp extends StatefulWidget {
@@ -47,6 +51,7 @@ class AvoraApp extends StatefulWidget {
     required this.recipients,
     this.security,
     this.preferences,
+    this.nfc,
   });
 
   final AvoraApi api;
@@ -59,6 +64,9 @@ class AvoraApp extends StatefulWidget {
   /// Theme, hidden balance and the Home cache; nothing kept if left out.
   final Preferences? preferences;
 
+  /// Tap to pay; the phone's own NFC chip if left out.
+  final Nfc? nfc;
+
   @override
   State<AvoraApp> createState() => _AvoraAppState();
 }
@@ -67,6 +75,7 @@ class _AvoraAppState extends State<AvoraApp> with WidgetsBindingObserver {
   final _navigator = GlobalKey<NavigatorState>();
   late final Security _security = widget.security ?? Security.inMemory();
   late final Preferences _prefs = widget.preferences ?? Preferences.inMemory();
+  late final Nfc _nfc = widget.nfc ?? PlatformNfc();
   // Built once: rebuilding ThemeData on every theme switch is wasted work.
   final _light = buildTheme(Brightness.light);
   final _dark = buildTheme(Brightness.dark);
@@ -112,6 +121,7 @@ class _AvoraAppState extends State<AvoraApp> with WidgetsBindingObserver {
       recipients: widget.recipients,
       security: _security,
       preferences: _prefs,
+      nfc: _nfc,
       child: ListenableBuilder(
         listenable: _prefs,
         builder: (context, _) => MaterialApp(

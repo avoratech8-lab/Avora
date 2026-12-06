@@ -8,6 +8,7 @@ import '../app.dart';
 import '../banks.dart';
 import '../dates.dart';
 import '../money.dart';
+import '../pay_code.dart';
 import '../ui/receipt.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -15,7 +16,11 @@ import 'send_screen.dart';
 
 /// Send to another Avora customer by @tag or phone: free and instant.
 class AvoraPayScreen extends StatefulWidget {
-  const AvoraPayScreen({super.key});
+  const AvoraPayScreen({super.key, this.payCode});
+
+  /// From a scanned QR code, a tapped sticker or phone, or a payment
+  /// request that names an Avora tag.
+  final PayCode? payCode;
 
   @override
   State<AvoraPayScreen> createState() => _AvoraPayScreenState();
@@ -28,6 +33,18 @@ class _AvoraPayScreenState extends State<AvoraPayScreen> {
   String? _error;
   bool _looking = false;
   int _lookup = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    final code = widget.payCode;
+    if (code != null && code.tag.isNotEmpty) {
+      _q.text = '@${code.tag}';
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _changed(_q.text);
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -74,7 +91,12 @@ class _AvoraPayScreenState extends State<AvoraPayScreen> {
   // Pay by tag when they have one; otherwise by the number that was typed.
   void _continue(Person p, [String? to]) => Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => AmountScreen(person: p, to: to ?? (p.tag.isNotEmpty ? '@${p.tag}' : _q.text.trim())),
+      builder: (_) => AmountScreen(
+        person: p,
+        to: to ?? (p.tag.isNotEmpty ? '@${p.tag}' : _q.text.trim()),
+        amount: widget.payCode?.amount ?? 0,
+        note: widget.payCode?.note ?? '',
+      ),
     ),
   );
 
@@ -112,7 +134,7 @@ class _AvoraPayScreenState extends State<AvoraPayScreen> {
                   TextField(
                     key: const Key('avora-to'),
                     controller: _q,
-                    autofocus: true,
+                    autofocus: widget.payCode == null,
                     autocorrect: false,
                     style: theme.textTheme.titleMedium,
                     decoration: InputDecoration(
@@ -128,6 +150,15 @@ class _AvoraPayScreenState extends State<AvoraPayScreen> {
                     ),
                     onChanged: _changed,
                   ),
+                  if (_error != null && widget.payCode != null)
+                    // The tag may have changed; the account still works.
+                    TextButton(
+                      key: const Key('avora-pay-bank-instead'),
+                      onPressed: () => Navigator.of(
+                        context,
+                      ).pushReplacement(MaterialPageRoute<void>(builder: (_) => SendScreen(payCode: widget.payCode))),
+                      child: Text('Pay account ${widget.payCode!.accountNumber} instead'),
+                    ),
                   AnimatedSwitcher(
                     duration: const Duration(milliseconds: 200),
                     child: person == null

@@ -6,6 +6,7 @@ import '../app.dart';
 import '../banks.dart';
 import '../dates.dart';
 import '../money.dart';
+import '../pay_code.dart';
 import '../recipients.dart';
 import '../ui/theme.dart';
 import '../ui/transaction_tile.dart';
@@ -21,6 +22,7 @@ import 'schedule_screens.dart';
 import 'send_screen.dart';
 import 'shell_screen.dart';
 import 'split_screens.dart';
+import 'tap_screens.dart';
 
 class HomeTab extends StatefulWidget {
   const HomeTab({super.key, required this.shell});
@@ -70,6 +72,13 @@ class _HomeTabState extends State<HomeTab> {
                   ),
                 ),
                 IconButton.filledTonal(
+                  key: const Key('tap'),
+                  tooltip: 'Tap to pay',
+                  onPressed: () => _go(const TapToPayScreen()),
+                  icon: const Icon(Icons.contactless_rounded),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
                   key: const Key('scan'),
                   tooltip: 'Scan to pay',
                   onPressed: () => _go(const ScanScreen()),
@@ -104,7 +113,7 @@ class _HomeTabState extends State<HomeTab> {
                     final prefs = AppScope.of(context).preferences;
                     prefs.setHideBalance(!prefs.hideBalance);
                   },
-                  onAdd: () => showReceiveSheet(context, wallet.accountNumber),
+                  onAdd: () => showReceiveSheet(context, wallet.accountNumber, tag: shell.profile?.tag ?? ''),
                   onSend: () => _go(const SendScreen()),
                 ),
               ),
@@ -197,13 +206,27 @@ class _HomeTabState extends State<HomeTab> {
                 tile('Scheduled payments', Icons.event_repeat_rounded, () => _go(const SchedulesScreen())),
                 tile('Receive money', Icons.south_west_rounded, () {
                   final w = shell.wallet;
-                  if (w != null) showReceiveSheet(context, w.accountNumber);
+                  if (w != null) showReceiveSheet(context, w.accountNumber, tag: shell.profile?.tag ?? '');
                 }),
                 tile('Request money', Icons.request_page_outlined, () {
                   final w = shell.wallet;
-                  if (w != null) _go(RequestMoneyScreen(accountNumber: w.accountNumber));
+                  if (w != null) _go(RequestMoneyScreen(accountNumber: w.accountNumber, tag: shell.profile?.tag ?? ''));
                 }),
                 tile('Scan to pay', Icons.qr_code_scanner_rounded, () => _go(const ScanScreen())),
+                tile('Tap to pay', Icons.contactless_rounded, () => _go(const TapToPayScreen())),
+                tile('Tap-to-pay sticker for your shop', Icons.nfc_rounded, () {
+                  final w = shell.wallet;
+                  if (w == null) return;
+                  _go(
+                    TapStickerScreen(
+                      code: PayCode(
+                        bankCode: PayCode.partnerBank,
+                        accountNumber: w.accountNumber,
+                        tag: shell.profile?.tag ?? '',
+                      ),
+                    ),
+                  );
+                }),
                 tile('Internet', Icons.router_rounded, () => _bills(BillCategory.internet)),
                 tile('Exam PINs: WAEC, NECO, JAMB', Icons.school_rounded, () => _bills(BillCategory.education)),
                 tile('Refer and earn', Icons.card_giftcard_rounded, () => _go(const InviteScreen())),
