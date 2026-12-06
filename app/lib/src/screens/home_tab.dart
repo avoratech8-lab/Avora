@@ -10,17 +10,16 @@ import '../recipients.dart';
 import '../ui/theme.dart';
 import '../ui/transaction_tile.dart';
 import '../ui/widgets.dart';
+import 'all_services_screen.dart';
 import 'avora_pay_screens.dart';
 import 'bills_screens.dart';
-import 'invite_screen.dart';
+import 'earnings_screen.dart';
 import 'notifications_screen.dart';
 import 'profile_screen.dart';
 import 'open_line.dart';
 import 'receive_sheet.dart';
-import 'schedule_screens.dart';
 import 'send_screen.dart';
 import 'shell_screen.dart';
-import 'split_screens.dart';
 
 class HomeTab extends StatefulWidget {
   const HomeTab({super.key, required this.shell});
@@ -108,6 +107,13 @@ class _HomeTabState extends State<HomeTab> {
                   onSend: () => _go(const SendScreen()),
                 ),
               ),
+            if (wallet != null) ...[
+              const SizedBox(height: 12),
+              _EarnedStrip(
+                key: ValueKey('${wallet.balance}:${shell.lines.length}'),
+                onTap: () => _go(const EarningsScreen()),
+              ),
+            ],
             const SizedBox(height: 24),
             _QuickActions(
               actions: [
@@ -118,7 +124,11 @@ class _HomeTabState extends State<HomeTab> {
                 _Action('Electricity', Icons.lightbulb_outline_rounded, () => _bills(BillCategory.electricity)),
                 _Action('TV', Icons.tv_rounded, () => _bills(BillCategory.tv)),
                 _Action('Betting', Icons.sports_soccer_rounded, () => _bills(BillCategory.betting)),
-                _Action('More', Icons.grid_view_rounded, () => _more(context)),
+                _Action(
+                  'More',
+                  Icons.grid_view_rounded,
+                  () => _go(AllServicesScreen(accountNumber: wallet?.accountNumber)),
+                ),
               ],
             ),
             ListenableBuilder(
@@ -173,46 +183,65 @@ class _HomeTabState extends State<HomeTab> {
       ),
     );
   }
+}
 
-  void _more(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (sheet) {
-        Widget tile(String label, IconData icon, VoidCallback onTap) => ListTile(
-          leading: Icon(icon),
-          title: Text(label),
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: () {
-            Navigator.pop(sheet);
-            onTap();
-          },
-        );
-        return SafeArea(
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                tile('Split a bill', Icons.call_split_rounded, () => _go(const SplitsScreen())),
-                tile('Scheduled payments', Icons.event_repeat_rounded, () => _go(const SchedulesScreen())),
-                tile('Receive money', Icons.south_west_rounded, () {
-                  final w = shell.wallet;
-                  if (w != null) showReceiveSheet(context, w.accountNumber);
-                }),
-                tile('Request money', Icons.request_page_outlined, () {
-                  final w = shell.wallet;
-                  if (w != null) _go(RequestMoneyScreen(accountNumber: w.accountNumber));
-                }),
-                tile('Scan to pay', Icons.qr_code_scanner_rounded, () => _go(const ScanScreen())),
-                tile('Internet', Icons.router_rounded, () => _bills(BillCategory.internet)),
-                tile('Exam PINs: WAEC, NECO, JAMB', Icons.school_rounded, () => _bills(BillCategory.education)),
-                tile('Refer and earn', Icons.card_giftcard_rounded, () => _go(const InviteScreen())),
-                const SizedBox(height: 8),
-              ],
-            ),
+/// "Avora paid you ₦X this month": cashback, savings profit and invite
+/// rewards, in one line under the balance.
+class _EarnedStrip extends StatefulWidget {
+  const _EarnedStrip({super.key, required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  State<_EarnedStrip> createState() => _EarnedStripState();
+}
+
+class _EarnedStripState extends State<_EarnedStrip> {
+  Earnings? _e;
+  bool _loading = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_e != null || _loading) return;
+    _loading = true;
+    AppScope.of(context).api.earnings().then((e) {
+      if (mounted) setState(() => _e = e);
+    }, onError: (_) {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final e = _e;
+    if (e == null) return const SizedBox(height: 48);
+    final text = e.allTime == 0
+        ? 'Get 2% back on airtime and 3% on data, in cash'
+        : 'Avora paid you ${formatNaira(e.month)} this month';
+    return Material(
+      color: Brand.orange.withValues(alpha: 0.18),
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        key: const Key('earned-strip'),
+        borderRadius: BorderRadius.circular(14),
+        onTap: widget.onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              Icon(Icons.savings_outlined, size: 20, color: theme.colorScheme.primary),
+              const SizedBox(width: 10),
+              Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
+              if (e.today > 0)
+                Text(
+                  '+${formatNaira(e.today)} today',
+                  style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary),
+                ),
+              const Icon(Icons.chevron_right_rounded),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

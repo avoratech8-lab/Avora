@@ -30,10 +30,13 @@ This repository holds the backend (`backend/`, Go) and the Android app (`app/`, 
 - **Round-ups.** Save the change from every transfer, bill, Avora payment and card payment into a goal pot, rounding to the next ₦10, ₦100 or ₦1,000 (`GET/PUT /v1/me/roundup`). Skipped when the wallet is short.
 - **Scheduled payments.** Pay a bank account, an Avora tag or phone, a bill or a goal pot once, daily, weekly or monthly (`GET/POST /v1/schedules`, `POST /v1/schedules/{id}/pause` with `{"paused"}`, `DELETE /v1/schedules/{id}`). The payee is checked when it's set up, with the PIN, so each run goes ahead without asking. Monthly runs keep the day, or use the last day of a shorter month. Every minute the server claims what's due (`for update skip locked`, so several servers can run it), pays it under the same daily limit as a payment made by hand, and tells the customer how it went. Resuming a paused schedule skips the runs it missed. `POST /v1/sandbox/schedules/{id}/run` runs one now.
 - **Split bills.** Ask 1 to 10 Avora customers by tag or phone to chip in for a bill (`POST /v1/splits` with `{"title", "total", "people": [{"to", "amount"}]}`). Each gets a notification and pays (`POST /v1/splits/{id}/pay` with `{"pin"}`, a free Avora transfer to whoever asked) or declines (`POST /v1/splits/{id}/decline`), once. The asker is told either way. `GET /v1/splits` and `GET /v1/splits/{id}` show who has paid.
+- **Savings circles (ajo, esusu).** 2 to 12 Avora customers each put in the same amount (₦500 to ₦1,000,000) every week or month, and each round one of them takes the whole pot, in the order set when it was made (`POST /v1/circles` with `{"name", "amount", "frequency", "people"}`). Invitees join with their PIN (`POST /v1/circles/{id}/join` with `{"pin", "autopay"}`) or decline; the creator starts it with whoever joined (`/start`) or cancels it before then (`/cancel`). Members pay each round with `POST /v1/circles/{id}/pay`. The pot is its own ledger account, so no organiser ever holds the money: the payout goes to that round's member in the same transaction as the last contribution, and the next round opens. Autopay (`/autopay`) is tried once per round on its due date; if the wallet is short, the member is told and can pay by hand. A frozen account can't contribute. Free. Not covered yet: a member who has had their payout and then stops paying; the others see who hasn't paid, but there is no guarantee or collateral.
+- **Spend & save.** Put 1% to 10% of every transfer, bill, Avora payment and card payment into a goal pot, alongside or instead of round-ups (`PUT /v1/me/roundup` with `{"pot_id", "step", "percent"}`; a step of 0 saves only the percentage).
+- **What Avora paid you.** `GET /v1/me/earnings` totals cashback, savings profit and invite rewards today, this month (Lagos time) and since the account opened.
 - **Security settings.** Change PIN (`POST /v1/me/pin`, which signs out other phones), check the PIN to unlock the app (`POST /v1/me/pin/verify`), and list or remove phones (`GET /v1/me/devices`, `DELETE /v1/me/devices/{id}`). The app sends `X-Device-Name` at sign-in so phones have names.
 - **Freeze my account.** `POST /v1/me/freeze` stops all money leaving the account at once, with no PIN, for a customer who thinks someone else has their phone, PIN or card details. Transfers, bills, Avora payments and split payments are refused, card payments are declined, scheduled payments don't go out, and every other phone is signed out. Money can still come in. `POST /v1/me/unfreeze` with `{"pin"}` undoes it, so a thief holding an unlocked phone can't. Both send a notification.
 - **Statements.** `GET /v1/me/statement/period?from=2026-10-01&to=2026-10-31` gives whole days in Lagos time (up to a year): opening balance, money in, money out, closing balance and every line, oldest first.
-- **Report a problem.** A customer can report a payment on their own statement (`POST /v1/disputes` with `{"ref", "reason", "details"}`; reasons are `not_received`, `wrong_amount`, `not_me`, `charged_twice` and `other`). A payment has at most one open report. Agents answer with `POST /v1/ops/disputes/{id}/close` and `{"outcome": "resolved" or "rejected", "answer"}` (ops key), and the customer is notified. Any money owed goes back through the ledger as usual.
+- **Report a problem.** A customer can report a payment on their own statement (`POST /v1/disputes` with `{"ref", "reason", "details"}`; reasons are `not_received`, `wrong_amount`, `not_me`, `charged_twice`, `wrong_account`, `scam` and `other`; the last two tell the customer what happens next with the receiving bank). A payment has at most one open report. Agents answer with `POST /v1/ops/disputes/{id}/close` and `{"outcome": "resolved" or "rejected", "answer"}` (ops key), and the customer is notified. Any money owed goes back through the ledger as usual.
 - **Notifications.** Money received, transfers delivered, refunded or under review, bill refunds, new phone sign-ins, PIN changes and tier upgrades: `GET /v1/me/notifications` and `POST /v1/me/notifications/read`.
 - **Referrals.** Each customer gets an invite code (`GET /v1/me/referrals`). A friend can add it within 30 days of joining (`POST /v1/me/referrals`). When that friend first reaches Tier 2, the inviter is paid ₦500 from `system:referral_rewards`, once per friend. The amount is a placeholder until marketing sets a budget.
 - **Help centre and support chat.** `GET /v1/help/articles` serves the help articles. `GET/POST /v1/support/messages` is the chat: a bot answers from the articles and hands over to a person when asked or when it has no answer. Agents reply with `POST /v1/ops/support/{user_id}/reply` (ops key), which also notifies the customer.
@@ -88,9 +91,13 @@ The Flutter app covers:
 - **Round-ups:** turn on from Savings and pick the pot and step.
 - **Scheduled payments:** rent, school fees, a monthly data plan or a weekly save, set once from Me or Home → More. Shows what will go out this month, each schedule's next date and how the last run went, with pause, resume and delete.
 - **Split bills:** ask friends on Avora for their share, split evenly or by hand, watch who has paid, and pay or decline a request in one tap. Demo users get a request from @tolu to try it.
+- **Savings circles:** start an ajo with friends on Avora, pick weekly or monthly and the payout order, and watch who has paid each round. Join with or without autopay, pay your share in one tap, and the pot lands in your wallet by itself on your turn. From Savings, Me or All services.
+- **Save as you spend:** round-ups and a percentage of every payment (1%, 2%, 5% or 10%), together or on their own.
+- **What Avora paid you:** a line on Home and a screen showing cashback, savings profit and invite rewards, today, this month and since you joined. Cash, not points or vouchers.
+- **All services:** Home → More opens every service in groups, searchable ("ajo", "light", "dstv"), with the last ones you used on top.
 - **Freeze my account:** one tap under Me → Security stops all money leaving, signs out other phones, and only your PIN undoes it.
 - **Statements:** this month, last month, the last 3 months or dates you choose, with opening and closing balances, shared as a spreadsheet (CSV) for a landlord, visa or loan application.
-- **Report a problem:** on any transfer, bill or Avora receipt, say what went wrong. Track it and read the answer under Me → My reports.
+- **Report a problem:** on any transfer, bill or Avora receipt, say what went wrong, including "I sent it to the wrong account" and "I was scammed". The Help centre has one-tap buttons for both, plus Freeze my account. Track it and read the answer under Me → My reports.
 - **Activity:** money in and out totals, search and filters, grouped by day.
 - **Security:** fingerprint or face unlock, an app lock (immediately, after 1 or after 5 minutes away) with PIN fallback, fingerprint or face approval for payments, change PIN, and phones signed in. With biometrics on, the PIN is kept in the phone's Keystore/Keychain and only released after a fingerprint or face check, so the server still checks the PIN on every payment.
 - **Limits:** your KYC tier and what it allows, and BVN or NIN verification to move up.
@@ -178,7 +185,7 @@ Signed-in routes need `Authorization: Bearer <token>` and the `X-Device-ID` the 
 | POST | `/v1/cards/{id}/details` | `{"pin"}`: number, expiry, CVV |
 | POST | `/v1/cards/{id}/terminate` | `{"pin"}`: close the card |
 | GET | `/v1/cards/{id}/payments` | Recent card payments |
-| GET/PUT | `/v1/me/roundup` | `{"pot_id", "step"}`; empty pot turns it off |
+| GET/PUT | `/v1/me/roundup` | `{"pot_id", "step", "percent"}`; empty pot turns it off |
 | GET/POST | `/v1/schedules` | My scheduled payments / `{"kind", "name", "amount", "frequency", "starts_at", "target", "pin"}` |
 | POST | `/v1/schedules/{id}/pause` | `{"paused"}` |
 | DELETE | `/v1/schedules/{id}` | Stop a scheduled payment |
@@ -186,6 +193,15 @@ Signed-in routes need `Authorization: Bearer <token>` and the `X-Device-ID` the 
 | GET | `/v1/splits/{id}` | Who owes what |
 | POST | `/v1/splits/{id}/pay` | `{"pin"}`: pay my share |
 | POST | `/v1/splits/{id}/decline` | Decline my share |
+| GET/POST | `/v1/circles` | My savings circles / `{"name", "amount", "frequency", "people"}`: start one |
+| GET | `/v1/circles/{id}` | A circle: rounds, who has paid, whose turn |
+| POST | `/v1/circles/{id}/join` | `{"pin", "autopay"}`: join an invitation |
+| POST | `/v1/circles/{id}/decline` | Decline an invitation |
+| POST | `/v1/circles/{id}/start` | Start round 1 with everyone who joined (creator) |
+| POST | `/v1/circles/{id}/cancel` | Cancel before it starts (creator) |
+| POST | `/v1/circles/{id}/autopay` | `{"autopay", "pin"}` (PIN to turn on) |
+| POST | `/v1/circles/{id}/pay` | `{"pin"}`: pay my share for this round |
+| GET | `/v1/me/earnings` | Cashback, savings profit and invite rewards earned |
 | GET/POST | `/v1/disputes` | My problem reports / `{"ref", "reason", "details"}`: report a payment |
 | GET | `/v1/disputes/{id}` | One report and its answer |
 | POST | `/v1/ops/disputes/{id}/close` | `{"outcome", "answer"}`; requires `X-Ops-Key` |

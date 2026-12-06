@@ -840,7 +840,13 @@ class DemoAvoraApi implements AvoraApi {
     'bill_payment' || 'bill_refund' => u.bills[l.ref]?.category.name,
     'p2p_out' => 'avora',
     'card_payment' => 'cards',
-    'p2p_in' || 'savings_deposit' || 'savings_withdraw' || 'cashback' => null,
+    'p2p_in' ||
+    'savings_deposit' ||
+    'savings_withdraw' ||
+    'circle_contribution' ||
+    'circle_payout' ||
+    'cashback' ||
+    'referral_reward' => null,
     _ => l.amount < 0 ? 'other' : null,
   };
 
@@ -863,7 +869,7 @@ class DemoAvoraApi implements AvoraApi {
         spent[b] = (spent[b] ?? 0) - l.amount;
         if (!l.kind.endsWith('_refund')) counts[b] = (counts[b] ?? 0) + 1;
         days[l.at.day - 1] -= l.amount;
-      } else if (l.kind.startsWith('savings_')) {
+      } else if (l.kind.startsWith('savings_') || l.kind.startsWith('circle_')) {
         saved -= l.amount;
       } else if (l.amount > 0) {
         moneyIn += l.amount;
@@ -894,7 +900,8 @@ class DemoAvoraApi implements AvoraApi {
     final extra = r.extraFor(amount);
     final pot = u.pots[r.potId];
     if (extra > 0 && pot != null && pot.open && extra <= u.balance) {
-      _move(u, extra, 'savings_deposit', 'Round-up to ${pot.name}', pot.id);
+      final what = r.step == 0 ? 'Spend & save' : (r.percent > 0 ? 'Round-up and spend & save' : 'Round-up');
+      _move(u, extra, 'savings_deposit', '$what to ${pot.name}', pot.id);
       u.pots[pot.id] = _pot(pot, balance: pot.balance + extra);
     }
     _budgetAlerts(u);
@@ -904,17 +911,23 @@ class DemoAvoraApi implements AvoraApi {
   Future<RoundUp> roundUp() async => _me.roundUp;
 
   @override
-  Future<RoundUp> setRoundUp({required String potId, required int step}) async {
+  Future<RoundUp> setRoundUp({required String potId, required int step, int percent = 0}) async {
     final u = _me;
-    if (potId.isEmpty) return u.roundUp = RoundUp(potId: '', step: u.roundUp.step);
-    if (![1000, 10000, 100000].contains(step)) {
+    if (potId.isEmpty) return u.roundUp = const RoundUp(potId: '', step: 10000);
+    if (step != 0 && ![1000, 10000, 100000].contains(step)) {
       throw ApiException('invalid_request', 'Round up to ₦10, ₦100 or ₦1,000.', status: 400);
+    }
+    if (percent < 0 || percent > 10) {
+      throw ApiException('invalid_request', 'Save 1% to 10% of each payment.', status: 400);
+    }
+    if (step == 0 && percent == 0) {
+      throw ApiException('invalid_request', 'Choose a round-up, a percentage, or both.', status: 400);
     }
     final p = _ownPot(u, potId);
     if (!p.open || p.kind != PotKind.goal) {
       throw ApiException('invalid_request', 'Round-ups go into an open goal pot.', status: 400);
     }
-    return u.roundUp = RoundUp(potId: potId, step: step);
+    return u.roundUp = RoundUp(potId: potId, step: step, percent: percent);
   }
 
   static const maxCards = 3;
@@ -1498,6 +1511,406 @@ class DemoAvoraApi implements AvoraApi {
     return _splitFor(u, sp);
   }
 
+  // Savings circles. Demo people join a few seconds after they're invited,
+  // and pay each round a few seconds after it opens, with their own demo
+  // money.
+
+  final _circles = <String, _DemoCircle>{};
+
+  static const circleMin = 50000;
+  static const circleMax = 100000000;
+
+  DateTime _dueAt(_DemoCircle c, int round) => c.frequency == CircleFrequency.weekly
+      ? c.startedAt!.add(Duration(days: 7 * (round - 1)))
+      : DateTime(c.startedAt!.year, c.startedAt!.month + round - 1, c.startedAt!.day, c.startedAt!.hour);
+
+  List<_DemoMember> _joined(_DemoCircle c) =>
+      c.members.where((m) => m.status == CircleMemberStatus.joined).toList()
+        ..sort((a, b) => a.position.compareTo(b.position));
+
+  bool _paid(_DemoCircle c, _DemoUser u) => c.paid.contains('${c.round}:${u.id}');
+
+  SavingsCircle _circleFor(_DemoUser viewer, _DemoCircle c) {
+    final joined = _joined(c);
+    final me = c.members.where((m) => m.user == viewer).firstOrNull;
+    final active = c.status == CircleStatus.active;
+    final to = active && c.round <= joined.length ? joined[c.round - 1].user : null;
+    return SavingsCircle(
+      id: c.id,
+      name: c.name,
+      amount: c.amount,
+      frequency: c.frequency,
+      status: c.status,
+      round: c.round,
+      rounds: joined.length,
+      pot: c.amount * joined.length,
+      collected: active ? joined.where((m) => _paid(c, m.user)).length * c.amount : 0,
+      paidOut: c.payouts.length * c.amount * joined.length,
+      payoutTo: to == null ? '' : _who(to),
+      creator: _who(c.creator),
+      mine: c.creator == viewer,
+      myTurn: me != null && me.status == CircleMemberStatus.joined ? me.position : 0,
+      members: [
+        for (final m in [...c.members]..sort((a, b) => a.position.compareTo(b.position)))
+          CircleMember(
+            name: m.user.name,
+            tag: m.user.tag,
+            position: m.position,
+            status: m.status,
+            paid: active && _paid(c, m.user),
+            received: c.payouts.values.contains(m.user),
+            autopay: m.autopay,
+            you: m.user == viewer,
+          ),
+      ],
+      createdAt: c.createdAt,
+      dueAt: active ? _dueAt(c, c.round) : null,
+      startedAt: c.startedAt,
+    );
+  }
+
+  _DemoCircle _visibleCircle(_DemoUser u, String id) {
+    final c = _circles[id];
+    if (c == null || !c.members.any((m) => m.user == u)) {
+      throw ApiException('circle_not_found', "We couldn't find that circle.", status: 404);
+    }
+    _settleCircle(c);
+    return c;
+  }
+
+  /// Lets demo people answer and pay once they've waited [pendingFor], and
+  /// runs autopay for anyone whose round is due.
+  void _settleCircle(_DemoCircle c) {
+    final now = _now();
+    if (c.status == CircleStatus.forming && now.difference(c.createdAt) >= pendingFor) {
+      for (final m in c.members) {
+        if (m.status == CircleMemberStatus.invited && _isDemoPerson(m.user)) {
+          m.status = CircleMemberStatus.joined;
+          _notify(
+            c.creator,
+            'circle',
+            '${_who(m.user)} joined ${c.name}',
+            'Start the circle once everyone is in.',
+            c.id,
+          );
+        }
+      }
+    }
+    while (c.status == CircleStatus.active) {
+      final round = c.round;
+      for (final m in _joined(c)) {
+        if (_paid(c, m.user)) continue;
+        if (_isDemoPerson(m.user) && now.difference(c.roundOpenedAt!) >= pendingFor) {
+          m.user.balance += c.amount; // demo money
+          _contribute(c, m.user);
+        } else if (m.autopay && m.tried < round && !now.isBefore(_dueAt(c, round))) {
+          m.tried = round;
+          if (m.user.frozen || m.user.balance < c.amount) {
+            _notify(
+              m.user,
+              'circle',
+              "${c.name}: contribution didn't go",
+              '${m.user.frozen ? 'Your account is frozen.' : 'Your balance was too low.'} '
+                  'Add money and pay your share from the circle so the round can pay out.',
+              c.id,
+            );
+          } else {
+            _contribute(c, m.user);
+            _notify(
+              m.user,
+              'circle',
+              '${formatNaira(c.amount)} paid into ${c.name}',
+              'Your round $round contribution went in automatically.',
+              c.id,
+            );
+          }
+        }
+        if (c.round != round || c.status != CircleStatus.active) break;
+      }
+      if (c.round == round) break; // nothing more to do this round
+    }
+  }
+
+  void _contribute(_DemoCircle c, _DemoUser u) {
+    if (u.balance < c.amount) {
+      throw ApiException(
+        'insufficient_funds',
+        'Your balance is too low for this payment, including any fee.',
+        status: 422,
+      );
+    }
+    u.balance -= c.amount;
+    u.lines.add(
+      StatementLine(
+        kind: 'circle_contribution',
+        description: '${c.name} circle, round ${c.round}',
+        ref: c.id,
+        amount: -c.amount,
+        at: _now(),
+      ),
+    );
+    c.paid.add('${c.round}:${u.id}');
+    final joined = _joined(c);
+    if (joined.any((m) => !_paid(c, m.user))) return;
+
+    final to = joined[c.round - 1].user;
+    final pot = c.amount * joined.length;
+    to.balance += pot;
+    to.lines.add(
+      StatementLine(
+        kind: 'circle_payout',
+        description: 'Payout from ${c.name} circle',
+        ref: c.id,
+        amount: pot,
+        at: _now(),
+      ),
+    );
+    c.payouts[c.round] = to;
+    _notify(
+      to,
+      'money_in',
+      '${formatNaira(pot)} received from ${c.name}',
+      'Everyone paid for round ${c.round}, so the pot is in your wallet.',
+      c.id,
+    );
+    final done = c.round >= joined.length;
+    for (final m in joined) {
+      if (m.user == to) continue;
+      _notify(
+        m.user,
+        'circle',
+        '${c.name}: round ${c.round} paid out',
+        '${_who(to)} took the ${formatNaira(pot)} pot. '
+            '${done ? 'That was the last round, so the circle is complete.' : 'Round ${c.round + 1} is next.'}',
+        c.id,
+      );
+    }
+    if (done) {
+      c.status = CircleStatus.done;
+    } else {
+      c.round++;
+      c.roundOpenedAt = _now();
+    }
+  }
+
+  @override
+  Future<List<SavingsCircle>> circles() async {
+    final u = _me;
+    final mine =
+        _circles.values
+            .where(
+              (c) =>
+                  c.status != CircleStatus.cancelled &&
+                  c.members.any((m) => m.user == u && m.status != CircleMemberStatus.declined),
+            )
+            .toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return [for (final c in mine) _circleFor(u, _visibleCircle(u, c.id))];
+  }
+
+  @override
+  Future<SavingsCircle> circle(String id) async {
+    final u = _me;
+    return _circleFor(u, _visibleCircle(u, id));
+  }
+
+  @override
+  Future<SavingsCircle> createCircle({
+    required String name,
+    required int amount,
+    required CircleFrequency frequency,
+    required List<String> people,
+  }) async {
+    final u = _me;
+    name = name.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).join(' ');
+    if (name.isEmpty || name.length > 40) {
+      throw ApiException('invalid_request', 'Give the circle a name of up to 40 characters.', status: 400);
+    }
+    if (amount < circleMin || amount > circleMax) {
+      throw ApiException(
+        'invalid_request',
+        'Each contribution must be between ${formatNaira(circleMin)} and ${formatNaira(circleMax)}.',
+        status: 400,
+      );
+    }
+    if (people.isEmpty || people.length > 11) {
+      throw ApiException('invalid_request', 'Invite 1 to 11 people.', status: 400);
+    }
+    final id = randomId();
+    final c = _DemoCircle(id, u, name, amount, frequency, _now())
+      ..members.add(_DemoMember(u, 1, CircleMemberStatus.joined));
+    for (final to in people) {
+      final other = _find(to);
+      if (c.members.any((m) => m.user == other)) {
+        throw ApiException('invalid_request', 'Each person can be invited once.', status: 400);
+      }
+      c.members.add(_DemoMember(other, c.members.length + 1, CircleMemberStatus.invited));
+    }
+    _circles[id] = c;
+    for (final m in c.members.skip(1)) {
+      _notify(
+        m.user,
+        'circle',
+        '${_who(u)} invited you to a savings circle',
+        '$name: ${formatNaira(amount)} ${frequency.name} each, and you\'d take the pot in round ${m.position}. '
+            'Open it to join or decline.',
+        id,
+      );
+    }
+    return _circleFor(u, c);
+  }
+
+  _DemoMember _invitation(_DemoUser u, _DemoCircle c) {
+    if (c.status != CircleStatus.forming) {
+      throw ApiException('circle_state', 'This circle has already started.', status: 409);
+    }
+    final m = c.members.firstWhere((m) => m.user == u);
+    if (m.status != CircleMemberStatus.invited) {
+      throw ApiException('circle_state', "You've already answered.", status: 409);
+    }
+    return m;
+  }
+
+  @override
+  Future<SavingsCircle> joinCircle(String id, {required String pin, bool autopay = false}) async {
+    final u = _me;
+    if (u.pin != pin) throw ApiException('wrong_pin', 'That PIN is wrong.', status: 401);
+    final c = _visibleCircle(u, id);
+    final m = _invitation(u, c)
+      ..status = CircleMemberStatus.joined
+      ..autopay = autopay;
+    _notify(c.creator, 'circle', '${_who(m.user)} joined ${c.name}', 'Start the circle once everyone is in.', id);
+    return _circleFor(u, c);
+  }
+
+  @override
+  Future<SavingsCircle> declineCircle(String id) async {
+    final u = _me;
+    final c = _visibleCircle(u, id);
+    _invitation(u, c).status = CircleMemberStatus.declined;
+    _notify(c.creator, 'circle', '${_who(u)} declined ${c.name}', 'Start the circle once everyone is in.', id);
+    return _circleFor(u, c);
+  }
+
+  @override
+  Future<SavingsCircle> startCircle(String id) async {
+    final u = _me;
+    final c = _visibleCircle(u, id);
+    if (c.creator != u) throw ApiException('circle_state', 'Only ${_who(c.creator)} can start it.', status: 409);
+    if (c.status != CircleStatus.forming) {
+      throw ApiException('circle_state', 'This circle has already started.', status: 409);
+    }
+    final joined = _joined(c);
+    if (joined.length < 2) {
+      throw ApiException('circle_state', 'At least one other person needs to join first.', status: 409);
+    }
+    for (final m in c.members) {
+      if (m.status == CircleMemberStatus.invited) {
+        m.status = CircleMemberStatus.declined;
+        m.position = 0;
+      }
+    }
+    for (var i = 0; i < joined.length; i++) {
+      joined[i].position = i + 1;
+    }
+    c
+      ..status = CircleStatus.active
+      ..round = 1
+      ..startedAt = _now()
+      ..roundOpenedAt = _now();
+    for (final m in joined) {
+      _notify(
+        m.user,
+        'circle',
+        '${c.name} has started',
+        'Put in ${formatNaira(c.amount)} ${c.frequency.name}. Your turn to take the '
+            '${formatNaira(c.amount * joined.length)} pot is round ${m.position}.',
+        id,
+      );
+    }
+    _settleCircle(c);
+    return _circleFor(u, c);
+  }
+
+  @override
+  Future<void> cancelCircle(String id) async {
+    final u = _me;
+    final c = _visibleCircle(u, id);
+    if (c.creator != u || c.status != CircleStatus.forming) {
+      throw ApiException(
+        'circle_state',
+        "Only a circle that hasn't started can be cancelled, by whoever started it.",
+        status: 409,
+      );
+    }
+    c.status = CircleStatus.cancelled;
+  }
+
+  @override
+  Future<SavingsCircle> setCircleAutopay(String id, {required bool on, String pin = ''}) async {
+    final u = _me;
+    if (on && u.pin != pin) throw ApiException('wrong_pin', 'That PIN is wrong.', status: 401);
+    final c = _visibleCircle(u, id);
+    final m = c.members.firstWhere((m) => m.user == u);
+    if (m.status != CircleMemberStatus.joined) {
+      throw ApiException('not_member', "You haven't joined this circle.", status: 403);
+    }
+    m.autopay = on;
+    _settleCircle(c);
+    return _circleFor(u, c);
+  }
+
+  @override
+  Future<SavingsCircle> payCircle(String id, String pin) async {
+    final u = _me;
+    if (u.pin != pin) throw ApiException('wrong_pin', 'That PIN is wrong.', status: 401);
+    final c = _visibleCircle(u, id);
+    final m = c.members.firstWhere((m) => m.user == u);
+    if (m.status != CircleMemberStatus.joined) {
+      throw ApiException('not_member', "You haven't joined this circle.", status: 403);
+    }
+    if (c.status != CircleStatus.active) {
+      throw ApiException('circle_state', "This circle isn't collecting right now.", status: 409);
+    }
+    if (_paid(c, u)) throw ApiException('circle_paid', "You've already paid for this round.", status: 409);
+    if (u.frozen) {
+      throw ApiException(
+        'account_frozen',
+        'Your account is frozen, so no money can leave it. Unfreeze it with your PIN under Me → Security.',
+        status: 403,
+      );
+    }
+    _contribute(c, u);
+    return _circleFor(u, c);
+  }
+
+  @override
+  Future<Earnings> earnings() async {
+    final u = _me;
+    final now = _now();
+    final today = DateTime(now.year, now.month, now.day);
+    final month = DateTime(now.year, now.month);
+    const sources = {'cashback': 'cashback', 'referral_reward': 'referrals'};
+    final all = {'cashback': 0, 'profit': 0, 'referrals': 0};
+    final thisMonth = {'cashback': 0, 'profit': 0, 'referrals': 0};
+    var day = 0;
+    for (final l in u.lines) {
+      final k = sources[l.kind];
+      if (k == null) continue;
+      all[k] = all[k]! + l.amount;
+      if (!l.at.isBefore(month)) thisMonth[k] = thisMonth[k]! + l.amount;
+      if (!l.at.isBefore(today)) day += l.amount;
+    }
+    all['profit'] = u.pots.values.fold(0, (a, p) => a + p.profitEarned);
+    return Earnings(
+      today: day,
+      month: thisMonth.values.fold(0, (a, b) => a + b),
+      allTime: all.values.fold(0, (a, b) => a + b),
+      bySource: all,
+      monthBy: thisMonth,
+    );
+  }
+
   @override
   Future<ReferralSummary> referrals() async {
     final u = _me;
@@ -1666,8 +2079,15 @@ class DemoAvoraApi implements AvoraApi {
       u,
       'dispute',
       "We're looking into it",
-      "We got your report about ${line.description} (${formatNaira(line.amount.abs())}). "
-          "We'll reply here, usually within 24 hours.",
+      "We got your report about ${line.description} (${formatNaira(line.amount.abs())}). ${switch (reason) {
+        ProblemReason.wrongAccount => "We'll ask the receiving bank to contact the account holder and return it. "
+            "Banks can only send it back with the holder's agreement, and it goes best when reported quickly. "
+            "We'll reply here.",
+        ProblemReason.scam => "We'll ask the receiving bank to hold whatever is left in that account. "
+            'If anyone else has your PIN or phone, freeze your account now under Me → Security. '
+            "We'll reply here.",
+        _ => "We'll reply here, usually within 24 hours.",
+      }}",
       r.id,
     );
     return r;
@@ -1719,6 +2139,34 @@ class _DemoUser {
   final schedules = <String, Schedule>{};
   bool frozen = false;
   final reports = <ProblemReport>[];
+}
+
+class _DemoMember {
+  _DemoMember(this.user, this.position, this.status);
+
+  final _DemoUser user;
+  int position;
+  CircleMemberStatus status;
+  bool autopay = false;
+  int tried = 0; // the last round autopay was tried for
+}
+
+class _DemoCircle {
+  _DemoCircle(this.id, this.creator, this.name, this.amount, this.frequency, this.createdAt);
+
+  final String id;
+  final _DemoUser creator;
+  final String name;
+  final int amount;
+  final CircleFrequency frequency;
+  final DateTime createdAt;
+  final members = <_DemoMember>[];
+  CircleStatus status = CircleStatus.forming;
+  int round = 0;
+  DateTime? startedAt;
+  DateTime? roundOpenedAt;
+  final paid = <String>{}; // "round:userId"
+  final payouts = <int, _DemoUser>{};
 }
 
 class _DemoShare {

@@ -719,18 +719,27 @@ class CardList {
 
 /// Saving the change from each payment into a goal pot.
 class RoundUp {
-  const RoundUp({required this.potId, required this.step});
+  const RoundUp({required this.potId, required this.step, this.percent = 0});
 
-  factory RoundUp.fromJson(Map<String, dynamic> j) =>
-      RoundUp(potId: j['pot_id'] as String? ?? '', step: j['step'] as int? ?? 10000);
+  factory RoundUp.fromJson(Map<String, dynamic> j) => RoundUp(
+    potId: j['pot_id'] as String? ?? '',
+    step: j['step'] as int? ?? 10000,
+    percent: j['percent'] as int? ?? 0,
+  );
 
   final String potId; // '' when off
-  final int step; // kobo: 1000, 10000 or 100000
+  final int step; // kobo: 1000, 10000 or 100000; 0 when not rounding up
+  final int percent; // spend & save: 0 to 10% of each payment
 
   bool get on => potId.isNotEmpty;
 
-  /// What a payment of [amount] would save.
-  int extraFor(int amount) => !on || amount % step == 0 ? 0 : step - amount % step;
+  /// What a payment of [amount] would save: the change up to the next
+  /// [step], plus [percent] of it.
+  int extraFor(int amount) {
+    if (!on || amount <= 0) return 0;
+    var extra = step > 0 && amount % step != 0 ? step - amount % step : 0;
+    return extra + amount * percent ~/ 100;
+  }
 }
 
 /// How often a scheduled payment runs.
@@ -1034,6 +1043,8 @@ enum ProblemReason {
   wrongAmount('wrong_amount', 'The amount is wrong'),
   notMe('not_me', "I didn't make this payment"),
   chargedTwice('charged_twice', 'I was charged twice'),
+  wrongAccount('wrong_account', 'I sent it to the wrong account'),
+  scam('scam', 'I was scammed'),
   other('other', 'Something else');
 
   const ProblemReason(this.code, this.label);
@@ -1088,4 +1099,159 @@ class ProblemReport {
   final String answer;
   final DateTime createdAt;
   final DateTime? closedAt;
+}
+
+enum CircleFrequency {
+  weekly('Every week', 'week'),
+  monthly('Every month', 'month');
+
+  const CircleFrequency(this.label, this.unit);
+
+  final String label;
+  final String unit;
+
+  static CircleFrequency parse(String s) => values.firstWhere((f) => f.name == s, orElse: () => monthly);
+}
+
+enum CircleStatus { forming, active, done, cancelled }
+
+enum CircleMemberStatus { invited, joined, declined }
+
+class CircleMember {
+  const CircleMember({
+    required this.name,
+    required this.tag,
+    required this.position,
+    required this.status,
+    this.paid = false,
+    this.received = false,
+    this.autopay = false,
+    this.you = false,
+  });
+
+  factory CircleMember.fromJson(Map<String, dynamic> j) => CircleMember(
+    name: j['name'] as String? ?? '',
+    tag: j['tag'] as String? ?? '',
+    position: j['position'] as int? ?? 0,
+    status: CircleMemberStatus.values.firstWhere(
+      (s) => s.name == j['status'],
+      orElse: () => CircleMemberStatus.invited,
+    ),
+    paid: j['paid'] as bool? ?? false,
+    received: j['received'] as bool? ?? false,
+    autopay: j['autopay'] as bool? ?? false,
+    you: j['you'] as bool? ?? false,
+  );
+
+  final String name;
+  final String tag;
+  final int position; // payout order, from 1
+  final CircleMemberStatus status;
+  final bool paid; // for the round being collected
+  final bool received; // has taken the pot
+  final bool autopay;
+  final bool you;
+
+  String get label => name.isNotEmpty ? name : (tag.isNotEmpty ? '@$tag' : 'Avora customer');
+}
+
+/// A savings circle (ajo, esusu): everyone puts in the same amount each
+/// week or month, and each round one member takes the whole pot.
+class SavingsCircle {
+  SavingsCircle({
+    required this.id,
+    required this.name,
+    required this.amount,
+    required this.frequency,
+    required this.status,
+    required this.round,
+    required this.rounds,
+    required this.pot,
+    required this.collected,
+    required this.paidOut,
+    required this.payoutTo,
+    required this.creator,
+    required this.mine,
+    required this.myTurn,
+    required this.members,
+    required this.createdAt,
+    this.dueAt,
+    this.startedAt,
+  });
+
+  factory SavingsCircle.fromJson(Map<String, dynamic> j) => SavingsCircle(
+    id: j['id'] as String,
+    name: j['name'] as String,
+    amount: j['amount'] as int,
+    frequency: CircleFrequency.parse(j['frequency'] as String? ?? ''),
+    status: CircleStatus.values.firstWhere((s) => s.name == j['status'], orElse: () => CircleStatus.forming),
+    round: j['round'] as int? ?? 0,
+    rounds: j['rounds'] as int? ?? 0,
+    pot: j['pot'] as int? ?? 0,
+    collected: j['collected'] as int? ?? 0,
+    paidOut: j['paid_out'] as int? ?? 0,
+    payoutTo: j['payout_to'] as String? ?? '',
+    creator: j['creator'] as String? ?? '',
+    mine: j['mine'] as bool? ?? false,
+    myTurn: j['my_turn'] as int? ?? 0,
+    members: [for (final m in (j['members'] as List? ?? const [])) CircleMember.fromJson(m as Map<String, dynamic>)],
+    createdAt: DateTime.parse(j['created_at'] as String),
+    dueAt: j['due_at'] == null ? null : DateTime.parse(j['due_at'] as String),
+    startedAt: j['started_at'] == null ? null : DateTime.parse(j['started_at'] as String),
+  );
+
+  final String id;
+  final String name;
+  final int amount; // each member, each round
+  final CircleFrequency frequency;
+  final CircleStatus status;
+  final int round; // being collected; 0 until it starts
+  final int rounds;
+  final int pot; // each payout
+  final int collected; // this round so far
+  final int paidOut;
+  final String payoutTo; // this round's member, "Name (@tag)"
+  final String creator;
+  final bool mine; // the viewer started it
+  final int myTurn; // the viewer's round, 0 if they haven't joined
+  final List<CircleMember> members; // in payout order
+  final DateTime createdAt;
+  final DateTime? dueAt;
+  final DateTime? startedAt;
+
+  CircleMember? get me => members.where((m) => m.you).firstOrNull;
+
+  List<CircleMember> get joined => members.where((m) => m.status == CircleMemberStatus.joined).toList();
+
+  /// The viewer has an invitation to answer.
+  bool get invited => status == CircleStatus.forming && me?.status == CircleMemberStatus.invited;
+
+  /// The viewer still owes this round's contribution.
+  bool get owing => status == CircleStatus.active && myTurn > 0 && !(me?.paid ?? true);
+}
+
+/// Money Avora paid the customer: cashback, savings profit and invite
+/// rewards.
+class Earnings {
+  const Earnings({
+    required this.today,
+    required this.month,
+    required this.allTime,
+    required this.bySource,
+    required this.monthBy,
+  });
+
+  factory Earnings.fromJson(Map<String, dynamic> j) => Earnings(
+    today: j['today'] as int? ?? 0,
+    month: j['month'] as int? ?? 0,
+    allTime: j['all_time'] as int? ?? 0,
+    bySource: {for (final e in ((j['by_source'] as Map?) ?? const {}).entries) e.key as String: e.value as int},
+    monthBy: {for (final e in ((j['month_by'] as Map?) ?? const {}).entries) e.key as String: e.value as int},
+  );
+
+  final int today;
+  final int month;
+  final int allTime;
+  final Map<String, int> bySource; // cashback, profit, referrals
+  final Map<String, int> monthBy;
 }

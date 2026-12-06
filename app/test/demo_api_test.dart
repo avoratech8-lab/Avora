@@ -574,4 +574,86 @@ void main() {
     expect((await api.problemReports()).single.id, r.id);
     expect((await api.notifications()).$1.first.title, "We're looking into it");
   });
+
+  test('savings circles: invite, join, start, pay each round, pay out', () async {
+    await expectLater(
+      api.createCircle(name: 'Office ajo', amount: 10000, frequency: CircleFrequency.weekly, people: ['@tolu']),
+      throwsA(isA<ApiException>().having((e) => e.code, 'code', 'invalid_request')),
+    );
+    var c = await api.createCircle(
+      name: 'Office ajo',
+      amount: 500000,
+      frequency: CircleFrequency.weekly,
+      people: ['@tolu', '@chidi'],
+    );
+    expect((c.status, c.members.length, c.myTurn, c.joined.length), (CircleStatus.forming, 3, 1, 1));
+    await expectLater(api.startCircle(c.id), throwsA(isA<ApiException>()));
+
+    // Demo people join after a few seconds.
+    now = now.add(const Duration(seconds: 7));
+    c = await api.circle(c.id);
+    expect(c.joined.length, 3);
+    c = await api.startCircle(c.id);
+    expect((c.status, c.round, c.pot), (CircleStatus.active, 1, 1500000));
+    expect(c.owing, isTrue);
+
+    await expectLater(api.payCircle(c.id, '000000'), throwsA(isA<ApiException>()));
+    c = await api.payCircle(c.id, '135790');
+    expect((c.collected, c.owing), (500000, false));
+    await expectLater(
+      api.payCircle(c.id, '135790'),
+      throwsA(isA<ApiException>().having((e) => e.code, 'code', 'circle_paid')),
+    );
+
+    // The others pay; round 1's pot comes to me.
+    now = now.add(const Duration(seconds: 7));
+    c = await api.circle(c.id);
+    expect((c.round, c.paidOut), (2, 1500000));
+    expect((await api.wallet()).balance, DemoAvoraApi.welcomeCredit - 500000 + 1500000);
+    expect((await api.insights()).saved, -1000000);
+
+    // Autopay pays round 2 on its date.
+    c = await api.setCircleAutopay(c.id, on: true, pin: '135790');
+    expect(c.me!.autopay, isTrue);
+    now = now.add(const Duration(days: 7));
+    c = await api.circle(c.id);
+    expect(c.round, 3);
+    now = now.add(const Duration(days: 7));
+    c = await api.circle(c.id);
+    expect((c.status, c.paidOut), (CircleStatus.done, 4500000));
+    expect((await api.wallet()).balance, DemoAvoraApi.welcomeCredit - 1500000 + 1500000);
+  });
+
+  test('an unstarted circle can be cancelled', () async {
+    final c = await api.createCircle(
+      name: 'Rent',
+      amount: 1000000,
+      frequency: CircleFrequency.monthly,
+      people: ['@tolu'],
+    );
+    await api.cancelCircle(c.id);
+    expect(await api.circles(), isEmpty);
+  });
+
+  test('spend & save puts a percentage of each payment away, and earnings add up cashback', () async {
+    final pot = await api.createPot(kind: PotKind.goal, name: 'Rent', idempotencyKey: 'pot');
+    await expectLater(api.setRoundUp(potId: pot.id, step: 0), throwsA(isA<ApiException>()));
+    final r = await api.setRoundUp(potId: pot.id, step: 0, percent: 5);
+    expect((r.step, r.percent, r.extraFor(100000)), (0, 5, 5000));
+    final billers = await api.billers();
+    final mtn = billers.firstWhere((b) => b.category == BillCategory.airtime);
+    await api.payBill(billerId: mtn.id, customer: '08031234567', amount: 100000, pin: '135790', idempotencyKey: 'b');
+    final (pots, _) = await api.savings();
+    expect(pots.single.balance, 5000);
+    final e = await api.earnings();
+    expect((e.today, e.month, e.bySource['cashback']), (2000, 2000, 2000));
+  });
+
+  test('report money sent to the wrong account', () async {
+    final t = await send('0123456781', 150000);
+    final r = await api.reportProblem(ref: t.id, reason: ProblemReason.wrongAccount);
+    expect(r.reason, ProblemReason.wrongAccount);
+    final (list, _) = await api.notifications();
+    expect(list.any((n) => n.body.contains('receiving bank')), isTrue);
+  });
 }

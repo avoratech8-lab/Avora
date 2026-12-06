@@ -343,8 +343,8 @@ class HttpAvoraApi implements AvoraApi {
   Future<RoundUp> roundUp() async => RoundUp.fromJson(await _call('GET', '/v1/me/roundup'));
 
   @override
-  Future<RoundUp> setRoundUp({required String potId, required int step}) async =>
-      RoundUp.fromJson(await _call('PUT', '/v1/me/roundup', body: {'pot_id': potId, 'step': step}));
+  Future<RoundUp> setRoundUp({required String potId, required int step, int percent = 0}) async =>
+      RoundUp.fromJson(await _call('PUT', '/v1/me/roundup', body: {'pot_id': potId, 'step': step, 'percent': percent}));
 
   @override
   Future<ScheduleList> schedules() async => ScheduleList.fromJson(await _call('GET', '/v1/schedules'));
@@ -419,6 +419,55 @@ class HttpAvoraApi implements AvoraApi {
 
   @override
   Future<SplitBill> declineSplit(String id) async => SplitBill.fromJson(await _call('POST', '/v1/splits/$id/decline'));
+
+  @override
+  Future<List<SavingsCircle>> circles() async {
+    final j = await _call('GET', '/v1/circles');
+    return [for (final c in (j['circles'] as List? ?? const [])) SavingsCircle.fromJson(c as Map<String, dynamic>)];
+  }
+
+  @override
+  Future<SavingsCircle> circle(String id) async => SavingsCircle.fromJson(await _call('GET', '/v1/circles/$id'));
+
+  @override
+  Future<SavingsCircle> createCircle({
+    required String name,
+    required int amount,
+    required CircleFrequency frequency,
+    required List<String> people,
+  }) async => SavingsCircle.fromJson(
+    await _call(
+      'POST',
+      '/v1/circles',
+      body: {'name': name, 'amount': amount, 'frequency': frequency.name, 'people': people},
+    ),
+  );
+
+  @override
+  Future<SavingsCircle> joinCircle(String id, {required String pin, bool autopay = false}) async =>
+      SavingsCircle.fromJson(await _call('POST', '/v1/circles/$id/join', body: {'pin': pin, 'autopay': autopay}));
+
+  @override
+  Future<SavingsCircle> declineCircle(String id) async =>
+      SavingsCircle.fromJson(await _call('POST', '/v1/circles/$id/decline'));
+
+  @override
+  Future<SavingsCircle> startCircle(String id) async =>
+      SavingsCircle.fromJson(await _call('POST', '/v1/circles/$id/start'));
+
+  @override
+  Future<void> cancelCircle(String id) async => _call('POST', '/v1/circles/$id/cancel');
+
+  @override
+  Future<SavingsCircle> setCircleAutopay(String id, {required bool on, String pin = ''}) async =>
+      SavingsCircle.fromJson(await _call('POST', '/v1/circles/$id/autopay', body: {'autopay': on, 'pin': pin}));
+
+  @override
+  Future<SavingsCircle> payCircle(String id, String pin) async =>
+      SavingsCircle.fromJson(await _call('POST', '/v1/circles/$id/pay', body: {'pin': pin}));
+
+  @override
+  Future<Earnings> earnings() async => Earnings.fromJson(await _call('GET', '/v1/me/earnings'));
 
   @override
   Future<ReferralSummary> referrals() async => ReferralSummary.fromJson(await _call('GET', '/v1/me/referrals'));

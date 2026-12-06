@@ -12,6 +12,8 @@ import 'limits_screen.dart';
 import 'schedule_screens.dart';
 import 'security_screens.dart';
 import 'shell_screen.dart';
+import 'circle_screens.dart';
+import 'earnings_screen.dart';
 import 'split_screens.dart';
 
 /// Account, security and help.
@@ -159,6 +161,18 @@ class ProfileTab extends StatelessWidget {
               key: const Key('me-schedules'),
             ),
             _Item(Icons.call_split_rounded, 'Split bills', () => go(const SplitsScreen()), key: const Key('me-splits')),
+            _Item(
+              Icons.diversity_3_rounded,
+              'Savings circles (ajo)',
+              () => go(const CirclesScreen()),
+              key: const Key('me-circles'),
+            ),
+            _Item(
+              Icons.savings_outlined,
+              'What Avora paid you',
+              () => go(const EarningsScreen()),
+              key: const Key('me-earnings'),
+            ),
           ]),
           _Section('Security', [
             _Item(

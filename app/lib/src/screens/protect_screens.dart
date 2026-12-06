@@ -420,28 +420,34 @@ String statementSummary(PeriodStatement s) => [
 
 /// Opens the "Report a problem" sheet for the payment [ref]. Returns true
 /// when a report was sent.
-Future<bool> showReportProblem(BuildContext context, {required String ref, required String what}) async {
+Future<bool> showReportProblem(
+  BuildContext context, {
+  required String ref,
+  required String what,
+  ProblemReason? reason,
+}) async {
   final sent = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
-    builder: (_) => ReportProblemSheet(paymentRef: ref, what: what),
+    builder: (_) => ReportProblemSheet(paymentRef: ref, what: what, reason: reason),
   );
   return sent == true;
 }
 
 class ReportProblemSheet extends StatefulWidget {
-  const ReportProblemSheet({super.key, required this.paymentRef, required this.what});
+  const ReportProblemSheet({super.key, required this.paymentRef, required this.what, this.reason});
 
   final String paymentRef;
   final String what; // e.g. "₦5,000.00 to ADA OBI"
+  final ProblemReason? reason; // chosen already, e.g. from Help
 
   @override
   State<ReportProblemSheet> createState() => _ReportProblemSheetState();
 }
 
 class _ReportProblemSheetState extends State<ReportProblemSheet> {
-  ProblemReason? _reason;
+  late ProblemReason? _reason = widget.reason;
   final _details = TextEditingController();
   bool _busy = false;
   String? _error;
@@ -513,13 +519,20 @@ class _ReportProblemSheetState extends State<ReportProblemSheet> {
                       : 'Anything else we should know?',
                 ),
               ),
-              if (_reason == ProblemReason.notMe)
+              if (switch (_reason) {
+                    ProblemReason.notMe =>
+                      'If someone else may be using your account, freeze it now under Me → Security.',
+                    ProblemReason.scam =>
+                      "Report it now: the sooner we ask the other bank, the more can be held. Never share your PIN or "
+                          "codes, even with someone who says they're from Avora.",
+                    ProblemReason.wrongAccount =>
+                      "Report it today. We'll ask the receiving bank to contact the account holder and return it.",
+                    _ => null,
+                  }
+                  case final hint?)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    'If someone else may be using your account, freeze it now under Me → Security.',
-                    style: theme.textTheme.bodySmall?.copyWith(color: Brand.danger),
-                  ),
+                  child: Text(hint, style: theme.textTheme.bodySmall?.copyWith(color: Brand.danger)),
                 ),
               if (_error != null)
                 Padding(

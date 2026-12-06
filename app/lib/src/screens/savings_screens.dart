@@ -9,6 +9,7 @@ import '../ids.dart';
 import '../money.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import 'circle_screens.dart';
 import 'round_up.dart';
 import 'shell_screen.dart';
 
@@ -178,6 +179,18 @@ class SavingsTabState extends State<SavingsTab> {
                     onTap: () => _open(PotScreen(pot: p)),
                   ),
               ],
+              const SizedBox(height: 12),
+              Card(
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  key: const Key('savings-circles'),
+                  leading: Icon(Icons.diversity_3_rounded, color: theme.colorScheme.primary, size: 30),
+                  title: const Text('Savings circles'),
+                  subtitle: const Text('Ajo with friends. The pot waits safely in Avora and pays out by itself.'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _open(const CirclesScreen()),
+                ),
+              ),
               if (closed.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 ExpansionTile(
