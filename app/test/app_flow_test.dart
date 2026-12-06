@@ -1096,4 +1096,69 @@ void main() {
     expect(find.text('Auto-save is on'), findsOneWidget);
     expect((await api.autoSave()).keep, 1000000);
   });
+
+  testWidgets('pay a Remita RRR and buy motor insurance by plate number', (tester) async {
+    final (api, creds, recipients) = await demo();
+    await signedIn(api);
+    await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('services-search')), 'rrr');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('service-government')));
+    await tester.pumpAndSettle();
+    expect(find.text('Government and tax'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('bill-customer')), '123456789012');
+    await tester.enterText(find.byKey(const Key('bill-amount')), '25000');
+    await tester.pumpAndSettle();
+    expect(find.text('DEMO CUSTOMER 9012'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('bill-continue')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirm')));
+    await tester.pumpAndSettle();
+    await typeOnPad(tester, '135790');
+    expect(find.text('Successful'), findsOneWidget);
+
+    final motor = await api.payBill(
+      billerId: 'motor3p',
+      planCode: 'motor3p-car',
+      customer: 'LND123AB',
+      amount: 0,
+      pin: '135790',
+      idempotencyKey: 'm',
+    );
+    expect((motor.status, motor.amount, motor.cashback), (BillStatus.success, 1500000, 30000));
+  });
+
+  testWidgets('airtime for many numbers with one PIN', (tester) async {
+    final (api, creds, recipients) = await demo();
+    await signedIn(api);
+    await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('services-search')), 'family');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('service-bulk-airtime')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('bulk-amount')), '1000');
+    await tester.enterText(find.byKey(const Key('bulk-phone-0')), '08031234567');
+    await tester.enterText(find.byKey(const Key('bulk-phone-1')), '08051234567');
+    await tester.tap(find.byKey(const Key('bulk-add')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('bulk-phone-2')), '08021234560'); // declined in the demo
+    await tester.pumpAndSettle();
+    expect(find.text('Pay ₦3,000.00'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('bulk-continue')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirm')));
+    await tester.pumpAndSettle();
+    await typeOnPad(tester, '135790');
+    expect(find.text('2 of 3 numbers topped up'), findsOneWidget);
+    // ₦40 + ₦60 cashback; the declined ₦1,000 came back.
+    expect((await api.wallet()).balance, DemoAvoraApi.welcomeCredit - 200000 + 4000 + 6000);
+  });
 }

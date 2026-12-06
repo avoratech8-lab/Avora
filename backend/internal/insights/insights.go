@@ -27,13 +27,15 @@ const All = "all"
 
 // Categories are the spending categories, in display order.
 var Categories = []string{
-	"transfers", "avora", "cards", "airtime", "data", "electricity", "tv", "internet", "education", "betting", "other",
+	"transfers", "avora", "cards", "airtime", "data", "electricity", "tv", "internet", "education", "betting",
+	"water", "transport", "government", "insurance", "other",
 }
 
 var labels = map[string]string{
 	All: "monthly", "transfers": "bank transfers", "avora": "Avora transfers", "cards": "card", "airtime": "airtime", "data": "data",
 	"electricity": "electricity", "tv": "TV", "internet": "internet", "education": "exam PINs",
-	"betting": "betting", "other": "other",
+	"betting": "betting", "water": "water", "transport": "transport", "government": "government payments",
+	"insurance": "insurance", "other": "other",
 }
 
 type Category struct {

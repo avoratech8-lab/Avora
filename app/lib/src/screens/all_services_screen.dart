@@ -4,6 +4,7 @@ import '../api/models.dart';
 import '../app.dart';
 import '../ui/theme.dart';
 import 'bills_screens.dart';
+import 'bulk_airtime_screen.dart';
 import 'circle_screens.dart';
 import 'earnings_screen.dart';
 import 'insights_screen.dart';
@@ -154,6 +155,46 @@ class _AllServicesScreenState extends State<AllServicesScreen> {
         'Bills',
         (c) => bills(c, BillCategory.betting),
         keywords: 'bet9ja sportybet fund wallet',
+      ),
+      Service(
+        'water',
+        'Water',
+        Icons.water_drop_outlined,
+        'Bills',
+        (c) => bills(c, BillCategory.water),
+        keywords: 'water board bill',
+      ),
+      Service(
+        'transport',
+        'Tolls and transit',
+        Icons.directions_car_outlined,
+        'Bills',
+        (c) => bills(c, BillCategory.transport),
+        keywords: 'lcc toll lekki cowry bus brt transport',
+      ),
+      Service(
+        'government',
+        'Government and tax',
+        Icons.account_balance_rounded,
+        'Bills',
+        (c) => bills(c, BillCategory.government),
+        keywords: 'remita rrr tax lirs firs fees levy',
+      ),
+      Service(
+        'insurance',
+        'Insurance',
+        Icons.health_and_safety_outlined,
+        'Bills',
+        (c) => bills(c, BillCategory.insurance),
+        keywords: 'motor car third party phone cover gadget',
+      ),
+      Service(
+        'bulk-airtime',
+        'Airtime for many',
+        Icons.groups_rounded,
+        'Bills',
+        (c) => _push(c, const BulkAirtimeScreen()),
+        keywords: 'family staff bulk group airtime',
       ),
       Service(
         'circles',

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -113,9 +114,9 @@ func checkCustomer(b Biller, customer string) error {
 		}
 		return nil
 	}
-	if b.Category == Betting {
+	if b.textID() {
 		if !userIDRe.MatchString(customer) {
-			return fmt.Errorf("%w: user ID must be 4 to 20 letters or numbers", ErrInvalid)
+			return fmt.Errorf("%w: %s must be 4 to 20 letters or numbers", ErrInvalid, strings.ToLower(b.CustomerLabel))
 		}
 		return nil
 	}
@@ -222,8 +223,10 @@ func Description(b Biller, plan, customer string) string {
 		return fmt.Sprintf("%s · meter %s", b.Name, customer)
 	case Education:
 		return fmt.Sprintf("%s %s", b.Name, plan)
-	case Betting:
+	case Betting, Transport:
 		return fmt.Sprintf("%s top-up · %s", b.Name, customer)
+	case Water, Government:
+		return fmt.Sprintf("%s · %s", b.Name, customer)
 	default:
 		return fmt.Sprintf("%s %s · %s", b.Name, plan, customer)
 	}

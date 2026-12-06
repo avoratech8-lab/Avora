@@ -295,3 +295,38 @@ func TestRefusals(t *testing.T) {
 		t.Fatalf("%d payments recorded for refused requests", n)
 	}
 }
+
+func TestWaterTransportGovernmentInsurance(t *testing.T) {
+	e := setup(t, Sandbox{}, 100_000_00)
+	pay := func(key, biller, plan, customer string, amount int64) Payment {
+		t.Helper()
+		p, err := e.svc.Pay(e.ctx, PayRequest{IdempotencyKey: key, WalletAccountID: e.wallet, BillerID: biller,
+			PlanCode: plan, Customer: customer, Amount: amount})
+		if err != nil || p.Status != Success {
+			t.Fatalf("%s = %+v, %v", biller, p, err)
+		}
+		return p
+	}
+	if p := pay("w", "lwc", "", "1029384756", 4_000_00); p.Category != Water || p.Cashback != 20_00 {
+		t.Fatalf("water = %+v", p)
+	}
+	if p := pay("t", "lcc", "", "5551234567", 10_000_00); p.Category != Transport || p.Cashback != 100_00 {
+		t.Fatalf("toll = %+v", p)
+	}
+	if p := pay("g", "remita", "", "123456789012", 25_000_00); p.Category != Government || p.Cashback != 0 ||
+		p.CustomerName == "" {
+		t.Fatalf("remita = %+v", p)
+	}
+	// Plate numbers have letters.
+	if p := pay("i", "motor3p", "motor3p-car", "LND123AB", 0); p.Amount != 15_000_00 || p.Cashback != 300_00 {
+		t.Fatalf("insurance = %+v", p)
+	}
+	if _, err := e.svc.Pay(e.ctx, PayRequest{IdempotencyKey: "bad", WalletAccountID: e.wallet, BillerID: "motor3p",
+		PlanCode: "motor3p-car", Customer: "LND-1"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad plate: %v", err)
+	}
+	if got := e.balance(t, e.wallet); got != 100_000_00-4_000_00+20_00-10_000_00+100_00-25_000_00-15_000_00+300_00 {
+		t.Fatalf("wallet = %d", got)
+	}
+	e.check(t)
+}

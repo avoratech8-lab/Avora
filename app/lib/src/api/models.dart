@@ -131,7 +131,19 @@ class Transfer {
   bool get isFinal => status == TransferStatus.delivered || status == TransferStatus.refunded;
 }
 
-enum BillCategory { airtime, data, electricity, tv, internet, education, betting }
+enum BillCategory {
+  airtime,
+  data,
+  electricity,
+  tv,
+  internet,
+  education,
+  betting,
+  water,
+  transport,
+  government,
+  insurance,
+}
 
 BillCategory billCategory(String s) => BillCategory.values.where((c) => c.name == s).firstOrNull ?? BillCategory.tv;
 
@@ -189,6 +201,9 @@ class Biller {
   /// Paid to a phone number, with no name to check.
   bool get byPhone => customerLabel == 'Phone number';
   bool get needsLookup => !byPhone;
+
+  /// Betting user IDs and plate numbers take letters as well as digits.
+  bool get textId => category == BillCategory.betting || customerLabel == 'Plate number';
 
   int cashback(int amount) => (amount * cashbackBps ~/ 10000).clamp(0, maxCashback);
 
@@ -558,6 +573,10 @@ const spendCategories = [
   'internet',
   'education',
   'betting',
+  'water',
+  'transport',
+  'government',
+  'insurance',
   'other',
 ];
 

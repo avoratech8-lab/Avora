@@ -11,6 +11,10 @@ const (
 	Internet    Category = "internet"
 	Education   Category = "education" // exam PINs: WAEC, NECO, JAMB
 	Betting     Category = "betting"   // sportsbook wallet top-ups, 18+ only
+	Water       Category = "water"
+	Transport   Category = "transport"  // toll tags and transit cards
+	Government  Category = "government" // Remita RRR and state and federal tax
+	Insurance   Category = "insurance"  // by plate number or phone
 )
 
 type Plan struct {
@@ -36,6 +40,10 @@ type Biller struct {
 func (b Biller) byPhone() bool { return b.CustomerLabel == "Phone number" }
 
 func (b Biller) needsLookup() bool { return !b.byPhone() }
+
+// textID billers take letters as well as digits: betting user IDs and plate
+// numbers.
+func (b Biller) textID() bool { return b.Category == Betting || b.CustomerLabel == "Plate number" }
 
 // MaxCashback caps cashback on one payment.
 const MaxCashback = 500_00
@@ -119,6 +127,30 @@ func SandboxCatalog() []Biller {
 		Biller{ID: "jamb", Name: "JAMB", Category: Education, CustomerLabel: "Profile code", Plans: []Plan{
 			{"jamb-utme", "UTME ePIN", naira(7700)}, {"jamb-de", "Direct Entry ePIN", naira(7700)},
 		}},
+	)
+	// Water, transport, government and insurance. Billers are samples until
+	// the aggregator's list is wired in.
+	for _, w := range [][2]string{{"lwc", "Lagos Water"}, {"fctwb", "FCT Water Board"}, {"kdwb", "Kaduna Water"}} {
+		out = append(out, Biller{ID: w[0], Name: w[1], Category: Water, CustomerLabel: "Customer number",
+			Plans: []Plan{}, MinAmount: naira(500), MaxAmount: naira(500_000), CashbackBps: 50})
+	}
+	out = append(out,
+		Biller{ID: "lcc", Name: "LCC toll", Category: Transport, CustomerLabel: "Tag account number",
+			Plans: []Plan{}, MinAmount: naira(500), MaxAmount: naira(100_000), CashbackBps: 100},
+		Biller{ID: "cowry", Name: "Cowry card", Category: Transport, CustomerLabel: "Card number",
+			Plans: []Plan{}, MinAmount: naira(200), MaxAmount: naira(50_000), CashbackBps: 100},
+		Biller{ID: "remita", Name: "Remita (RRR)", Category: Government, CustomerLabel: "RRR number",
+			Plans: []Plan{}, MinAmount: naira(100), MaxAmount: naira(5_000_000)},
+		Biller{ID: "lirs", Name: "Lagos tax (LIRS)", Category: Government, CustomerLabel: "Tax ID",
+			Plans: []Plan{}, MinAmount: naira(500), MaxAmount: naira(5_000_000)},
+		Biller{ID: "firs", Name: "Federal tax (FIRS)", Category: Government, CustomerLabel: "Tax ID",
+			Plans: []Plan{}, MinAmount: naira(500), MaxAmount: naira(5_000_000)},
+		Biller{ID: "motor3p", Name: "Third-party motor", Category: Insurance, CustomerLabel: "Plate number",
+			CashbackBps: 200, Plans: []Plan{{"motor3p-car", "Car · 1 year", naira(15_000)},
+				{"motor3p-bus", "Bus · 1 year", naira(20_000)}, {"motor3p-bike", "Motorcycle · 1 year", naira(5_000)}}},
+		Biller{ID: "gadget", Name: "Phone cover", Category: Insurance, CustomerLabel: "Phone number",
+			CashbackBps: 200, Plans: []Plan{{"gadget-basic", "Screen and theft · 1 year", naira(6_000)},
+				{"gadget-plus", "Full cover · 1 year", naira(12_000)}}},
 	)
 	books := [][2]string{
 		{"bet9ja", "Bet9ja"}, {"sportybet", "SportyBet"}, {"betking", "BetKing"}, {"1xbet", "1xBet"},

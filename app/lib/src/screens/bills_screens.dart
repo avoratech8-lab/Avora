@@ -18,6 +18,10 @@ String categoryTitle(BillCategory c) => switch (c) {
   BillCategory.internet => 'Pay for internet',
   BillCategory.education => 'Exam PINs',
   BillCategory.betting => 'Fund betting wallet',
+  BillCategory.water => 'Pay water bill',
+  BillCategory.transport => 'Tolls and transit',
+  BillCategory.government => 'Government and tax',
+  BillCategory.insurance => 'Buy insurance',
 };
 
 /// Any bill: pick the provider, enter the phone, meter, smartcard or user
@@ -49,6 +53,7 @@ class _BillerScreenState extends State<BillerScreen> {
   BillCategory get _cat => widget.category;
   bool get _isPhone => _biller?.byPhone ?? (_cat == BillCategory.airtime || _cat == BillCategory.data);
   bool get _isBetting => _cat == BillCategory.betting;
+  bool get _textId => _biller?.textId ?? _isBetting;
 
   @override
   void didChangeDependencies() {
@@ -99,7 +104,7 @@ class _BillerScreenState extends State<BillerScreen> {
     });
     final b = _biller;
     final c = _customer.text.trim();
-    if (b == null || !b.needsLookup || c.length < (_isBetting ? 4 : 10)) return;
+    if (b == null || !b.needsLookup || c.length < (_textId ? 4 : 10)) return;
     setState(() => _looking = true);
     AppScope.of(context).api
         .validateBillCustomer(billerId: b.id, customer: c)
@@ -284,14 +289,14 @@ class _BillerScreenState extends State<BillerScreen> {
                         TextField(
                           key: const Key('bill-customer'),
                           controller: _customer,
-                          keyboardType: _isBetting ? TextInputType.text : TextInputType.number,
+                          keyboardType: _textId ? TextInputType.text : TextInputType.number,
                           autocorrect: false,
                           inputFormatters: [
-                            if (_isBetting)
+                            if (_textId)
                               FilteringTextInputFormatter.allow(RegExp('[A-Za-z0-9]'))
                             else
                               FilteringTextInputFormatter.digitsOnly,
-                            LengthLimitingTextInputFormatter(_isBetting ? 20 : 13),
+                            LengthLimitingTextInputFormatter(_textId ? 20 : 13),
                           ],
                           style: theme.textTheme.titleMedium?.copyWith(letterSpacing: 1.2),
                           decoration: InputDecoration(

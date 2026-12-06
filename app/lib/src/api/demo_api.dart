@@ -274,9 +274,7 @@ class DemoAvoraApi implements AvoraApi {
   Future<String> validateBillCustomer({required String billerId, required String customer}) async {
     _me;
     final b = _biller(billerId);
-    final ok = b.category == BillCategory.betting
-        ? RegExp(r'^[A-Za-z0-9]{4,20}$').hasMatch(customer)
-        : RegExp(r'^\d{10,13}$').hasMatch(customer);
+    final ok = b.textId ? RegExp(r'^[A-Za-z0-9]{4,20}$').hasMatch(customer) : RegExp(r'^\d{10,13}$').hasMatch(customer);
     if (!ok || (b.needsLookup && customer.endsWith('8'))) {
       throw ApiException('customer_not_found', 'We could not find that ${b.customerLabel.toLowerCase()}.', status: 404);
     }
@@ -2393,5 +2391,7 @@ String billDescription(Biller b, String plan, String customer) => switch (b.cate
   BillCategory.electricity => '${b.name} · meter $customer',
   BillCategory.tv || BillCategory.internet => '${b.name} $plan · $customer',
   BillCategory.education => '${b.name} $plan',
-  BillCategory.betting => '${b.name} top-up · $customer',
+  BillCategory.betting || BillCategory.transport => '${b.name} top-up · $customer',
+  BillCategory.water || BillCategory.government => '${b.name} · $customer',
+  BillCategory.insurance => '${b.name} $plan · $customer',
 };
