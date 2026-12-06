@@ -77,6 +77,10 @@ func run(log *slog.Logger) error {
 	svc := transfers.NewService(pool, rail, sys, transfers.DefaultConfig())
 	authSvc := auth.NewService(pool, logSMS{log}, auth.DefaultConfig([]byte(authSecret)), sandboxNUBAN)
 	savingsSvc, err := savings.NewService(ctx, pool, savings.DefaultRates())
+	if err == nil {
+		// Goal pots share profit daily unless SAVINGS_DAILY=off.
+		savingsSvc.DailyGoalProfit = os.Getenv("SAVINGS_DAILY") != "off"
+	}
 	if err != nil {
 		return err
 	}
@@ -132,6 +136,17 @@ func run(log *slog.Logger) error {
 			log.Error("circle autopay", "err", err)
 		} else if n > 0 {
 			log.Info("ran circle autopays", "count", n)
+		}
+	})
+	go every(ctx, 15*time.Minute, func() {
+		if !srv.Savings.DailyGoalProfit {
+			return
+		}
+		swept, run, err := srv.RunNightly(ctx, srv.Savings.Rates().GoalBps)
+		if err != nil {
+			log.Error("nightly savings", "err", err)
+		} else if swept > 0 || run.Pots > 0 {
+			log.Info("nightly savings", "auto_saved", swept, "day", run.Day, "pots", run.Pots, "profit", run.Total)
 		}
 	})
 	go every(ctx, time.Hour, func() {

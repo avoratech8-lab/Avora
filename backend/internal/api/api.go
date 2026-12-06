@@ -114,6 +114,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/me/budgets/{category}", s.signedIn(s.setBudget))
 	mux.HandleFunc("GET /v1/me/roundup", s.signedIn(s.getRoundUp))
 	mux.HandleFunc("PUT /v1/me/roundup", s.signedIn(s.setRoundUp))
+	mux.HandleFunc("GET /v1/me/autosave", s.signedIn(s.getAutoSave))
+	mux.HandleFunc("PUT /v1/me/autosave", s.signedIn(s.setAutoSave))
 	mux.HandleFunc("GET /v1/cards", s.signedIn(s.listCards))
 	mux.HandleFunc("POST /v1/cards", s.signedIn(s.createCard))
 	mux.HandleFunc("POST /v1/cards/{id}/freeze", s.signedIn(s.freezeCard))
@@ -173,6 +175,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/webhooks/inbound-credit", s.inboundCredit)
 	mux.HandleFunc("POST /v1/ops/transfers/{id}/resolve", s.opsOnly(s.resolveTransfer))
 	mux.HandleFunc("POST /v1/ops/savings/profit", s.opsOnly(s.shareProfit))
+	mux.HandleFunc("POST /v1/ops/savings/daily-profit", s.opsOnly(s.shareDailyProfit))
 	mux.HandleFunc("POST /v1/ops/support/{user_id}/reply", s.opsOnly(s.supportReply))
 	mux.HandleFunc("POST /v1/ops/disputes/{id}/close", s.opsOnly(s.closeDispute))
 	return mux

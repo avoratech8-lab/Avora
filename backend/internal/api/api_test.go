@@ -388,6 +388,22 @@ func TestSavings(t *testing.T) {
 	if code, run := ops.call("POST", "/v1/ops/savings/profit", body, map[string]string{"X-Ops-Key": opsKey}); code != http.StatusOK || run["pots"] != float64(2) {
 		t.Errorf("profit: %d %v", code, run)
 	}
+	daily := map[string]any{"day": "2026-10-31", "rate_bps": 3650} // ₦2,519.17 at 36.5% is ₦2.51 a day
+	if code, run := ops.call("POST", "/v1/ops/savings/daily-profit", daily, map[string]string{"X-Ops-Key": opsKey}); code != http.StatusOK || run["total"] != float64(2_51) {
+		t.Errorf("daily profit: %d %v", code, run)
+	}
+	if _, list := ada.call("GET", "/v1/savings", nil, nil); list["pots"].([]any)[1].(map[string]any)["profit_last_day"] != float64(2_51) {
+		t.Errorf("profit_last_day: %v", list["pots"])
+	}
+	if code, a := ada.call("PUT", "/v1/me/autosave", map[string]any{"pot_id": id, "keep": 1_000_00}, nil); code != http.StatusOK || a["pot_id"] != id {
+		t.Errorf("auto-save: %d %v", code, a)
+	}
+	if code, a := ada.call("PUT", "/v1/me/autosave", map[string]any{"pot_id": locked["id"], "keep": 0}, nil); code != http.StatusBadRequest {
+		t.Errorf("auto-save into locked: %d %v", code, a)
+	}
+	if _, a := ada.call("GET", "/v1/me/autosave", nil, nil); a["keep"] != float64(1_000_00) {
+		t.Errorf("get auto-save: %v", a)
+	}
 
 	bola := &client{t: t, srv: srv, sms: sms, device: "bola-phone"}
 	bola.signIn("08099999999", "570264")

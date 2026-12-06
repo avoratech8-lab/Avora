@@ -65,6 +65,7 @@ type Pot struct {
 	MaturesAt       *time.Time `json:"matures_at"`
 	Balance         int64      `json:"balance"`
 	ProfitEarned    int64      `json:"profit_earned"`
+	ProfitLastDay   int64      `json:"profit_last_day"` // from the latest daily share
 	ExpectedRateBps int        `json:"expected_rate_bps"`
 	Status          string     `json:"status"`
 	CreatedAt       time.Time  `json:"created_at"`
@@ -75,6 +76,9 @@ type Service struct {
 	profit int64 // system:profit_share
 	rates  Rates
 	now    func() time.Time
+	// DailyGoalProfit pays goal pots every day (DistributeDaily); the
+	// monthly run then pays locked plans only.
+	DailyGoalProfit bool
 }
 
 func NewService(ctx context.Context, db *pgxpool.Pool, rates Rates) (*Service, error) {
@@ -352,12 +356,15 @@ func (s *Service) potByAccountCode(ctx context.Context, code string) (Pot, error
 }
 
 const columns = `p.id, p.wallet_account_id, p.account_id, p.kind, p.name, p.target, p.lock_days, p.matures_at,
-	a.balance, p.profit_earned, p.status, p.created_at`
+	a.balance, p.profit_earned, p.status, p.created_at,
+	coalesce((select abs(e.amount) from entries e join journals j on j.id = e.journal_id
+		where e.account_id = a.id and j.idempotency_key =
+		'daily:' || (select max(day) from savings_daily_runs)::text || ':' || p.id::text), 0)`
 
 func (s *Service) scan(row pgx.Row) (Pot, error) {
 	var p Pot
 	err := row.Scan(&p.ID, &p.WalletAccountID, &p.AccountID, &p.Kind, &p.Name, &p.Target, &p.LockDays, &p.MaturesAt,
-		&p.Balance, &p.ProfitEarned, &p.Status, &p.CreatedAt)
+		&p.Balance, &p.ProfitEarned, &p.Status, &p.CreatedAt, &p.ProfitLastDay)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Pot{}, ErrNotFound
 	}
@@ -419,6 +426,8 @@ func (s *Service) DistributeProfit(ctx context.Context, period string, goalBps, 
 		rate := goalBps
 		if p.Kind == Locked {
 			rate = lockedBps
+		} else if s.DailyGoalProfit {
+			continue
 		}
 		share := p.Balance * int64(rate) / 10_000 / 12
 		if share <= 0 {
