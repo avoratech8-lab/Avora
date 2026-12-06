@@ -29,6 +29,7 @@ import (
 	"avora/backend/internal/p2p"
 	"avora/backend/internal/rails"
 	"avora/backend/internal/referrals"
+	"avora/backend/internal/rewards"
 	"avora/backend/internal/savings"
 	"avora/backend/internal/schedules"
 	"avora/backend/internal/splits"
@@ -104,6 +105,7 @@ func run(log *slog.Logger) error {
 		Schedules:     schedules.NewService(pool),
 		Splits:        splits.NewService(pool),
 		Circles:       circles.NewService(pool),
+		Rewards:       rewards.NewService(pool),
 		Disputes:      disputes.NewService(pool),
 		Cards:         cards.NewService(pool, sys, []byte(authSecret)),
 		Sandbox:       os.Getenv("SANDBOX") != "off",

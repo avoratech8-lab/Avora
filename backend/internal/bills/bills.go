@@ -26,6 +26,7 @@ var (
 	ErrInvalid             = errors.New("bills: invalid request")
 	ErrNotFound            = errors.New("bills: not found")
 	ErrIdempotencyConflict = errors.New("bills: idempotency key reused with different details")
+	ErrVoucher             = errors.New("bills: voucher can't be used")
 )
 
 type Status string
@@ -50,6 +51,7 @@ type Payment struct {
 	Amount          int64     `json:"amount"`
 	Status          Status    `json:"status"`
 	Cashback        int64     `json:"cashback"`        // earned on success; 0 if refunded
+	VoucherAmount   int64     `json:"voucher_amount"`  // taken off by a voucher; the wallet paid Amount less this
 	Token           string    `json:"token,omitempty"` // electricity token or exam PIN
 	Reference       string    `json:"reference,omitempty"`
 	FailureReason   string    `json:"failure_reason,omitempty"`
@@ -141,7 +143,8 @@ type PayRequest struct {
 	BillerID        string
 	PlanCode        string
 	Customer        string
-	Amount          int64 // ignored for billers with plans
+	Amount          int64  // ignored for billers with plans
+	VoucherID       string // optional: a voucher to take off the price
 }
 
 // Pay holds the money, asks the provider, and settles or refunds. Calling
@@ -234,15 +237,20 @@ func (s *Service) hold(ctx context.Context, req PayRequest, b Biller, plan Plan,
 	defer tx.Rollback(ctx)
 
 	now := s.now()
+	off, err := s.voucher(ctx, tx, req, b, now)
+	if err != nil {
+		return Payment{}, false, err
+	}
 	var id string
 	err = tx.QueryRow(ctx, `
 		insert into bill_payments (idempotency_key, wallet_account_id, biller_id, biller_name, category,
-			plan_code, plan_name, customer, customer_name, amount, cashback, status, created_at, updated_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $12, 'pending', $11, $11)
+			plan_code, plan_name, customer, customer_name, amount, cashback, status, created_at, updated_at,
+			voucher_id, voucher_amount)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $12, 'pending', $11, $11, nullif($13, '')::uuid, $14)
 		on conflict (idempotency_key) do nothing
 		returning id`,
 		req.IdempotencyKey, req.WalletAccountID, b.ID, b.Name, b.Category, plan.Code, plan.Name,
-		req.Customer, name, req.Amount, now, b.Cashback(req.Amount)).Scan(&id)
+		req.Customer, name, req.Amount, now, b.Cashback(req.Amount), req.VoucherID, off).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A concurrent request with the same key won the race.
 		tx.Rollback(ctx)
@@ -256,15 +264,24 @@ func (s *Service) hold(ctx context.Context, req PayRequest, b Biller, plan Plan,
 		return Payment{}, false, err
 	}
 
+	lines := []ledger.Line{ledger.Debit(req.WalletAccountID, req.Amount-off), ledger.Credit(s.sys.InFlight, req.Amount)}
+	if off > 0 {
+		rewards, err := rewardsAccount(ctx, tx)
+		if err != nil {
+			return Payment{}, false, err
+		}
+		lines = append(lines, ledger.Debit(rewards, off))
+		if _, err := tx.Exec(ctx, `update vouchers set used_at = $2, used_ref = $3 where id = $1`,
+			req.VoucherID, now, id); err != nil {
+			return Payment{}, false, err
+		}
+	}
 	if _, err := ledger.Post(ctx, tx, ledger.Journal{
 		IdempotencyKey: "bill:" + id + ":hold",
 		Kind:           "bill_payment",
 		Description:    Description(b, plan.Name, req.Customer),
 		Ref:            id,
-		Lines: []ledger.Line{
-			ledger.Debit(req.WalletAccountID, req.Amount),
-			ledger.Credit(s.sys.InFlight, req.Amount),
-		},
+		Lines:          lines,
 	}); err != nil {
 		return Payment{}, false, err
 	}
@@ -300,7 +317,18 @@ func (s *Service) finalize(ctx context.Context, id string, to Status, res PayRes
 		j.Lines = []ledger.Line{ledger.Debit(s.sys.InFlight, p.Amount), ledger.Credit(s.sys.Settlement, p.Amount)}
 	case Refunded:
 		j.Kind, j.Description = "bill_refund", "Refund: "+what
-		j.Lines = []ledger.Line{ledger.Debit(s.sys.InFlight, p.Amount), ledger.Credit(p.WalletAccountID, p.Amount)}
+		j.Lines = []ledger.Line{ledger.Debit(s.sys.InFlight, p.Amount), ledger.Credit(p.WalletAccountID, p.Amount-p.VoucherAmount)}
+		if p.VoucherAmount > 0 {
+			// The voucher's part goes back to the budget, and the voucher can be used again.
+			rewards, err := rewardsAccount(ctx, tx)
+			if err != nil {
+				return Payment{}, err
+			}
+			j.Lines = append(j.Lines, ledger.Credit(rewards, p.VoucherAmount))
+			if _, err := tx.Exec(ctx, `update vouchers set used_at = null, used_ref = null where used_ref = $1`, id); err != nil {
+				return Payment{}, err
+			}
+		}
 	default:
 		return Payment{}, fmt.Errorf("bills: cannot finalize to %q", to)
 	}
@@ -324,7 +352,7 @@ func (s *Service) finalize(ctx context.Context, id string, to Status, res PayRes
 	}
 	if to == Refunded {
 		if err := notify.Add(ctx, tx, p.WalletAccountID, "bill", "Payment refunded",
-			fmt.Sprintf("%s didn't go through. %s is back in your wallet.", what, notify.Naira(p.Amount)), id); err != nil {
+			fmt.Sprintf("%s didn't go through. %s is back in your wallet.", what, notify.Naira(p.Amount-p.VoucherAmount)), id); err != nil {
 			return Payment{}, err
 		}
 	}
@@ -333,6 +361,48 @@ func (s *Service) finalize(ctx context.Context, id string, to Status, res PayRes
 		return Payment{}, err
 	}
 	return p, tx.Commit(ctx)
+}
+
+func rewardsAccount(ctx context.Context, tx pgx.Tx) (int64, error) {
+	var id int64
+	err := tx.QueryRow(ctx, `select id from accounts where code = 'system:rewards'`).Scan(&id)
+	return id, err
+}
+
+// voucher checks and locks the voucher on a payment, and returns how much
+// it takes off: its value, or the price less ₦1 if that's lower, so the
+// customer always pays something.
+func (s *Service) voucher(ctx context.Context, tx pgx.Tx, req PayRequest, b Biller, now time.Time) (int64, error) {
+	if req.VoucherID == "" {
+		return 0, nil
+	}
+	if !uuidRe.MatchString(req.VoucherID) {
+		return 0, fmt.Errorf("%w: we couldn't find that voucher", ErrVoucher)
+	}
+	var category *string
+	var amount, minSpend int64
+	var expires time.Time
+	var used *time.Time
+	err := tx.QueryRow(ctx, `select category, amount, min_spend, expires_at, used_at from vouchers
+		where id = $1 and wallet_account_id = $2 for update`, req.VoucherID, req.WalletAccountID).
+		Scan(&category, &amount, &minSpend, &expires, &used)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return 0, fmt.Errorf("%w: we couldn't find that voucher", ErrVoucher)
+	case err != nil:
+		return 0, err
+	case used != nil:
+		return 0, fmt.Errorf("%w: that voucher has been used", ErrVoucher)
+	case !now.Before(expires):
+		return 0, fmt.Errorf("%w: that voucher has expired", ErrVoucher)
+	case b.Category == Betting:
+		return 0, fmt.Errorf("%w: vouchers can't be used on betting", ErrVoucher)
+	case category != nil && *category != string(b.Category):
+		return 0, fmt.Errorf("%w: that voucher is for %s", ErrVoucher, *category)
+	case req.Amount < minSpend:
+		return 0, fmt.Errorf("%w: that voucher needs a payment of at least %s", ErrVoucher, notify.Naira(minSpend))
+	}
+	return min(amount, req.Amount-100), nil
 }
 
 // payCashback credits the wallet from the marketing budget.
@@ -354,7 +424,8 @@ func (s *Service) payCashback(ctx context.Context, tx pgx.Tx, p Payment, what st
 func (s *Service) Get(ctx context.Context, id string) (Payment, error) { return s.get(ctx, s.db, id) }
 
 const columns = `id, idempotency_key, wallet_account_id, biller_id, biller_name, category, plan_code, plan_name,
-	customer, customer_name, amount, cashback, status, token, reference, failure_reason, created_at, updated_at`
+	customer, customer_name, amount, cashback, voucher_amount, status, token, reference, failure_reason, created_at,
+	updated_at`
 
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
@@ -372,7 +443,7 @@ func (s *Service) byKey(ctx context.Context, db ledger.DB, key string) (Payment,
 func scanOne(row pgx.Row) (Payment, error) {
 	var p Payment
 	err := row.Scan(&p.ID, &p.IdempotencyKey, &p.WalletAccountID, &p.BillerID, &p.BillerName, &p.Category,
-		&p.PlanCode, &p.PlanName, &p.Customer, &p.CustomerName, &p.Amount, &p.Cashback, &p.Status, &p.Token, &p.Reference,
+		&p.PlanCode, &p.PlanName, &p.Customer, &p.CustomerName, &p.Amount, &p.Cashback, &p.VoucherAmount, &p.Status, &p.Token, &p.Reference,
 		&p.FailureReason, &p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Payment{}, ErrNotFound

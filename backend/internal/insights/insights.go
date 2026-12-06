@@ -119,7 +119,7 @@ func bucket(j journal) string {
 			return "avora"
 		}
 		return ""
-	case "savings_deposit", "savings_withdraw", "circle_contribution", "circle_payout", "cashback", "referral_reward":
+	case "savings_deposit", "savings_withdraw", "circle_contribution", "circle_payout", "cashback", "referral_reward", "reward":
 		return ""
 	}
 	if j.net < 0 {
@@ -280,16 +280,16 @@ func (s *Service) Alert(ctx context.Context, wallet int64) error {
 }
 
 // Earned is money Avora paid the customer: cashback, savings profit share
-// and invite rewards.
+// invite rewards, and daily and task rewards (cash and vouchers used).
 type Earned struct {
 	Today    int64            `json:"today"`
 	Month    int64            `json:"month"`
 	AllTime  int64            `json:"all_time"`
-	BySource map[string]int64 `json:"by_source"` // all time: cashback, profit, referrals
+	BySource map[string]int64 `json:"by_source"` // all time: cashback, profit, referrals, rewards
 	MonthBy  map[string]int64 `json:"month_by"`  // this month, the same keys
 }
 
-var earnedKinds = map[string]string{"cashback": "cashback", "savings_profit": "profit", "referral_reward": "referrals"}
+var earnedKinds = map[string]string{"cashback": "cashback", "savings_profit": "profit", "referral_reward": "referrals", "reward": "rewards"}
 
 // Earnings totals what Avora has paid into the wallet and its savings pots,
 // today and this month in Lagos time, and since the account opened.
@@ -303,7 +303,7 @@ func (s *Service) Earnings(ctx context.Context, wallet int64) (Earned, error) {
 			coalesce(sum(-e.amount) filter (where e.created_at >= $3), 0),
 			coalesce(sum(-e.amount), 0)
 		from entries e join journals j on j.id = e.journal_id
-		where j.kind in ('cashback', 'savings_profit', 'referral_reward')
+		where j.kind in ('cashback', 'savings_profit', 'referral_reward', 'reward')
 		  and (e.account_id = $1 or e.account_id in (select account_id from savings_pots where wallet_account_id = $1))
 		group by j.kind`, wallet, today, month)
 	if err != nil {
@@ -326,5 +326,21 @@ func (s *Service) Earnings(ctx context.Context, wallet int64) (Earned, error) {
 		e.BySource[earnedKinds[kind]] += all
 		e.MonthBy[earnedKinds[kind]] += m
 	}
-	return e, rows.Err()
+	if err := rows.Err(); err != nil {
+		return Earned{}, err
+	}
+	// Vouchers paid part of a bill: that's money Avora paid too.
+	var d, m, all int64
+	if err := s.db.QueryRow(ctx, `
+		select coalesce(sum(voucher_amount) filter (where created_at >= $2), 0),
+			coalesce(sum(voucher_amount) filter (where created_at >= $3), 0),
+			coalesce(sum(voucher_amount), 0)
+		from bill_payments where wallet_account_id = $1 and status = 'success'`, wallet, today, month).
+		Scan(&d, &m, &all); err != nil {
+		return Earned{}, err
+	}
+	e.Today, e.Month, e.AllTime = e.Today+d, e.Month+m, e.AllTime+all
+	e.BySource["rewards"] += all
+	e.MonthBy["rewards"] += m
+	return e, nil
 }

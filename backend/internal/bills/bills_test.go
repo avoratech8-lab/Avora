@@ -65,10 +65,10 @@ func TestAirtimeSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Status != Success || p.Reference == "" || p.Amount != 500_00 || p.Cashback != 10_00 {
+	if p.Status != Success || p.Reference == "" || p.Amount != 500_00 || p.Cashback != 20_00 {
 		t.Fatalf("got %+v", p)
 	}
-	if got := e.balance(t, e.wallet); got != 9_510_00 {
+	if got := e.balance(t, e.wallet); got != 9_520_00 {
 		t.Fatalf("wallet = %d", got)
 	}
 	if got := e.balance(t, e.sys.InFlight); got != 0 {
@@ -79,7 +79,7 @@ func TestAirtimeSucceeds(t *testing.T) {
 		t.Fatal(err)
 	}
 	if lines[0].Kind != "cashback" || lines[0].Description != "Cashback: MTN airtime · 08031234567" ||
-		lines[0].Amount != 10_00 || lines[0].Ref != p.ID {
+		lines[0].Amount != 20_00 || lines[0].Ref != p.ID {
 		t.Fatalf("cashback line = %+v", lines[0])
 	}
 	if lines[1].Kind != "bill_payment" || lines[1].Description != "MTN airtime · 08031234567" || lines[1].Ref != p.ID {
@@ -107,7 +107,7 @@ func TestPlansSetThePriceAndElectricityGetsAToken(t *testing.T) {
 	if p.Status != Success || len(p.Token) != 24 {
 		t.Fatalf("electricity = %+v", p)
 	}
-	if got := e.balance(t, e.wallet); got != 26_000_00 {
+	if got := e.balance(t, e.wallet); got != 26_000_00+285_00+50_00 { // 1.5% back on TV, 1% on electricity
 		t.Fatalf("wallet = %d", got)
 	}
 	e.check(t)
@@ -152,7 +152,7 @@ func TestSameKeyPaysOnce(t *testing.T) {
 			t.Fatalf("ids differ: %v", ids)
 		}
 	}
-	if got := e.balance(t, e.wallet); got != 9_020_00 { // one payment, one cashback
+	if got := e.balance(t, e.wallet); got != 9_040_00 { // one payment, one cashback
 		t.Fatalf("wallet = %d", got)
 	}
 	req.Amount = 2_000_00
@@ -162,7 +162,7 @@ func TestSameKeyPaysOnce(t *testing.T) {
 	e.check(t)
 }
 
-func TestCashbackIsCappedAndOnlyOnAirtimeAndData(t *testing.T) {
+func TestCashbackRatesAndCap(t *testing.T) {
 	e := setup(t, Sandbox{}, 100_000_00)
 	pay := func(key, biller, plan, customer string, amount int64) Payment {
 		t.Helper()
@@ -173,16 +173,19 @@ func TestCashbackIsCappedAndOnlyOnAirtimeAndData(t *testing.T) {
 		}
 		return p
 	}
-	if p := pay("data", "mtn-data", "mtn-25gb-30d", "08031234567", 0); p.Cashback != 270_00 { // 3% of ₦9,000
+	if p := pay("data", "mtn-data", "mtn-25gb-30d", "08031234567", 0); p.Cashback != 360_00 { // 4% of ₦9,000
 		t.Fatalf("data cashback = %d", p.Cashback)
 	}
 	if p := pay("big", "glo-airtime", "", "08051234567", 50_000_00); p.Cashback != MaxCashback {
 		t.Fatalf("capped cashback = %d", p.Cashback)
 	}
-	if p := pay("tv", "gotv", "gotv-max", "1234567891", 0); p.Cashback != 0 {
+	if p := pay("tv", "gotv", "gotv-max", "1234567891", 0); p.Cashback != 127_50 { // 1.5% of ₦8,500
 		t.Fatalf("tv cashback = %d", p.Cashback)
 	}
-	want := int64(100_000_00 - 9_000_00 + 270_00 - 50_000_00 + MaxCashback - 8_500_00)
+	if p := pay("bet", "bet9ja", "", "player1", 1_000_00); p.Cashback != 0 {
+		t.Fatalf("betting cashback = %d", p.Cashback)
+	}
+	want := int64(100_000_00 - 9_000_00 + 360_00 - 50_000_00 + MaxCashback - 8_500_00 + 127_50 - 1_000_00)
 	if got := e.balance(t, e.wallet); got != want {
 		t.Fatalf("wallet = %d, want %d", got, want)
 	}
@@ -206,7 +209,7 @@ func TestInternetAndExamPins(t *testing.T) {
 	if err != nil || p.Token == "" || p.CustomerName == "" {
 		t.Fatalf("jamb = %+v, %v", p, err)
 	}
-	if got := e.balance(t, e.wallet); got != 50_000_00-8_000_00-3_900_00-7_700_00 {
+	if got := e.balance(t, e.wallet); got != 50_000_00-8_000_00+160_00-3_900_00-7_700_00 { // 2% back on internet
 		t.Fatalf("wallet = %d", got)
 	}
 	e.check(t)

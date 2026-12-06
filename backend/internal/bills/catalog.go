@@ -67,14 +67,19 @@ func SandboxCatalog() []Biller {
 		}
 	}
 	var out []Biller
-	networks := [][2]string{{"mtn", "MTN"}, {"airtel", "Airtel"}, {"glo", "Glo"}, {"9mobile", "9mobile"}}
+	// Cashback in basis points by network, airtime then data. Networks pay
+	// aggregators different commissions, so the rates differ too.
+	networks := []struct {
+		id, name      string
+		airtime, data int64
+	}{{"mtn", "MTN", 400, 400}, {"airtel", "Airtel", 400, 400}, {"glo", "Glo", 600, 600}, {"9mobile", "9mobile", 500, 500}}
 	for _, n := range networks {
-		out = append(out, Biller{ID: n[0] + "-airtime", Name: n[1], Category: Airtime, CustomerLabel: "Phone number",
-			Plans: []Plan{}, MinAmount: naira(50), MaxAmount: naira(50_000), CashbackBps: 200})
+		out = append(out, Biller{ID: n.id + "-airtime", Name: n.name, Category: Airtime, CustomerLabel: "Phone number",
+			Plans: []Plan{}, MinAmount: naira(50), MaxAmount: naira(50_000), CashbackBps: n.airtime})
 	}
 	for _, n := range networks {
-		out = append(out, Biller{ID: n[0] + "-data", Name: n[1], Category: Data, CustomerLabel: "Phone number", Plans: data(n[0]),
-			CashbackBps: 300})
+		out = append(out, Biller{ID: n.id + "-data", Name: n.name, Category: Data, CustomerLabel: "Phone number",
+			Plans: data(n.id), CashbackBps: n.data})
 	}
 	discos := [][2]string{
 		{"ikedc", "Ikeja Electric"}, {"ekedc", "Eko Electric"}, {"aedc", "Abuja Electric"}, {"ibedc", "Ibadan Electric"},
@@ -82,26 +87,26 @@ func SandboxCatalog() []Biller {
 	}
 	for _, d := range discos {
 		out = append(out, Biller{ID: d[0], Name: d[1], Category: Electricity, CustomerLabel: "Meter number",
-			Plans: []Plan{}, MinAmount: naira(1_000), MaxAmount: naira(500_000)})
+			Plans: []Plan{}, MinAmount: naira(1_000), MaxAmount: naira(500_000), CashbackBps: 100})
 	}
 	out = append(out,
-		Biller{ID: "dstv", Name: "DStv", Category: TV, CustomerLabel: "Smartcard number", Plans: []Plan{
+		Biller{ID: "dstv", Name: "DStv", Category: TV, CustomerLabel: "Smartcard number", CashbackBps: 150, Plans: []Plan{
 			{"dstv-padi", "Padi", naira(4400)}, {"dstv-yanga", "Yanga", naira(6000)}, {"dstv-confam", "Confam", naira(11000)},
 			{"dstv-compact", "Compact", naira(19000)}, {"dstv-premium", "Premium", naira(44500)},
 		}},
-		Biller{ID: "gotv", Name: "GOtv", Category: TV, CustomerLabel: "IUC number", Plans: []Plan{
+		Biller{ID: "gotv", Name: "GOtv", Category: TV, CustomerLabel: "IUC number", CashbackBps: 150, Plans: []Plan{
 			{"gotv-smallie", "Smallie", naira(1900)}, {"gotv-jinja", "Jinja", naira(3900)}, {"gotv-jolli", "Jolli", naira(5800)},
 			{"gotv-max", "Max", naira(8500)}, {"gotv-supa", "Supa", naira(11400)},
 		}},
-		Biller{ID: "startimes", Name: "StarTimes", Category: TV, CustomerLabel: "Smartcard number", Plans: []Plan{
+		Biller{ID: "startimes", Name: "StarTimes", Category: TV, CustomerLabel: "Smartcard number", CashbackBps: 150, Plans: []Plan{
 			{"startimes-nova", "Nova", naira(1900)}, {"startimes-basic", "Basic", naira(3700)},
 			{"startimes-classic", "Classic", naira(5500)},
 		}},
-		Biller{ID: "spectranet", Name: "Spectranet", Category: Internet, CustomerLabel: "Customer ID", Plans: []Plan{
+		Biller{ID: "spectranet", Name: "Spectranet", Category: Internet, CustomerLabel: "Customer ID", CashbackBps: 200, Plans: []Plan{
 			{"spectranet-30gb", "30GB · 30 days", naira(10000)}, {"spectranet-65gb", "65GB · 30 days", naira(20000)},
 			{"spectranet-unlimited", "Unlimited · 30 days", naira(35000)},
 		}},
-		Biller{ID: "smile", Name: "Smile", Category: Internet, CustomerLabel: "Account number", Plans: []Plan{
+		Biller{ID: "smile", Name: "Smile", Category: Internet, CustomerLabel: "Account number", CashbackBps: 200, Plans: []Plan{
 			{"smile-6gb", "6GB · 30 days", naira(3000)}, {"smile-20gb", "20GB · 30 days", naira(8000)},
 			{"smile-unlimited", "Unlimited Lite · 30 days", naira(20000)},
 		}},
