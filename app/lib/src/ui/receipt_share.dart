@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../api/models.dart';
@@ -259,9 +260,12 @@ class _DocRow extends StatelessWidget {
 
 /// Shows the branded receipt and shares it as an image, a PDF or text.
 class ReceiptShareScreen extends StatefulWidget {
-  const ReceiptShareScreen({super.key, required this.data, required this.text});
+  const ReceiptShareScreen({super.key, required this.data, required this.text, this.saver = const DeviceFileSaver()});
 
   final ReceiptDocumentData data;
+
+  /// Where Download puts the file; tests swap it out.
+  final FileSaver saver;
 
   /// The plain-text version, still offered for chats that want words.
   final String text;
@@ -295,39 +299,58 @@ class _ReceiptShareScreenState extends State<ReceiptShareScreen> {
     return box.toImage(pixelRatio: 3);
   }
 
-  Future<void> _share(String kind) async {
+  /// Draws the receipt as a PNG or a PDF: (bytes, file name, MIME type).
+  Future<(Uint8List, String, String)> _make(String kind) async {
+    // Let any rebuild from pressing the button paint first; toImage needs a painted boundary.
+    await WidgetsBinding.instance.endOfFrame;
+    final image = await _capture();
+    try {
+      if (kind == 'image') {
+        final png = await image.toByteData(format: ui.ImageByteFormat.png);
+        return (png!.buffer.asUint8List(), '$_fileBase.png', 'image/png');
+      }
+      final rgba = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      final pdf = imagePdf(rgba!.buffer.asUint8List(), image.width, image.height, title: 'Avora receipt');
+      return (pdf, '$_fileBase.pdf', 'application/pdf');
+    } finally {
+      image.dispose();
+    }
+  }
+
+  Future<void> _run(Future<void> Function() job, String failed) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final XFile file;
-      if (kind == 'text') {
-        await SharePlus.instance.share(ShareParams(text: widget.text, subject: 'Avora receipt'));
-        return;
-      }
-      final image = await _capture();
-      if (kind == 'image') {
-        final png = await image.toByteData(format: ui.ImageByteFormat.png);
-        file = XFile.fromData(png!.buffer.asUint8List(), mimeType: 'image/png', name: '$_fileBase.png');
-      } else {
-        final rgba = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-        final pdf = imagePdf(rgba!.buffer.asUint8List(), image.width, image.height, title: 'Avora receipt');
-        file = XFile.fromData(pdf, mimeType: 'application/pdf', name: '$_fileBase.pdf');
-      }
-      image.dispose();
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [file],
-          fileNameOverrides: [file.name],
-          subject: 'Avora receipt',
-          title: widget.data.heading,
-        ),
-      );
+      await job();
     } catch (_) {
-      if (mounted) showMessage(context, "We couldn't make the receipt. Try again, or share it as text.");
+      if (mounted) showMessage(context, failed);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
+
+  Future<void> _share(String kind) => _run(() async {
+    if (kind == 'text') {
+      await SharePlus.instance.share(ShareParams(text: widget.text, subject: 'Avora receipt'));
+      return;
+    }
+    final (bytes, name, mime) = await _make(kind);
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [XFile.fromData(bytes, mimeType: mime)],
+        // XFile.fromData drops its name on phones, so name the file here.
+        fileNameOverrides: [name],
+        subject: 'Avora receipt',
+        title: widget.data.heading,
+      ),
+    );
+  }, "We couldn't make the receipt. Try again, or share it as text.");
+
+  Future<void> _download(String kind) => _run(() async {
+    final (bytes, name, mime) = await _make(kind);
+    final where = await widget.saver.save(bytes, name, mime);
+    if (mounted) showMessage(context, 'Saved to $where');
+  }, "We couldn't save the receipt. Try again, or share it instead.");
 
   @override
   Widget build(BuildContext context) {
@@ -358,7 +381,7 @@ class _ReceiptShareScreenState extends State<ReceiptShareScreen> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
               child: Row(
                 children: [
                   Expanded(
@@ -366,7 +389,7 @@ class _ReceiptShareScreenState extends State<ReceiptShareScreen> {
                       key: const Key('share-image'),
                       onPressed: _busy ? null : () => _share('image'),
                       icon: const Icon(Icons.image_outlined),
-                      label: const Text('Image'),
+                      label: const Text('Share image'),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -375,7 +398,31 @@ class _ReceiptShareScreenState extends State<ReceiptShareScreen> {
                       key: const Key('share-pdf'),
                       onPressed: _busy ? null : () => _share('pdf'),
                       icon: const Icon(Icons.picture_as_pdf_outlined),
-                      label: const Text('PDF'),
+                      label: const Text('Share PDF'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const Key('download-image'),
+                      onPressed: _busy ? null : () => _download('image'),
+                      icon: const Icon(Icons.download_rounded),
+                      label: const Text('Save image'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const Key('download-pdf'),
+                      onPressed: _busy ? null : () => _download('pdf'),
+                      icon: const Icon(Icons.download_rounded),
+                      label: const Text('Save PDF'),
                     ),
                   ),
                 ],
@@ -391,6 +438,25 @@ class _ReceiptShareScreenState extends State<ReceiptShareScreen> {
         ),
       ),
     );
+  }
+}
+
+/// Saves a file where the customer can find it again.
+abstract interface class FileSaver {
+  /// Saves [bytes] as [name] and says where it went, such as "Gallery (Pictures/Avora)".
+  Future<String> save(Uint8List bytes, String name, String mimeType);
+}
+
+/// Android: images go to Pictures/Avora so they show in the gallery, other files to Downloads.
+class DeviceFileSaver implements FileSaver {
+  const DeviceFileSaver();
+
+  static const _channel = MethodChannel('avora/downloads');
+
+  @override
+  Future<String> save(Uint8List bytes, String name, String mimeType) async {
+    final where = await _channel.invokeMethod<String>('save', {'bytes': bytes, 'name': name, 'mime': mimeType});
+    return where ?? 'your phone';
   }
 }
 
