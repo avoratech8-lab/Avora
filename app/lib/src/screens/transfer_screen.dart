@@ -103,7 +103,9 @@ class _TransferScreenState extends State<TransferScreen> {
       explanation: s.explanation,
       amount: formatNaira(t.amount),
       rows: rows,
-      shareText: receiptText('Transfer to ${t.accountName}', formatNaira(t.amount), s.title, rows),
+      heading: 'Transfer to ${t.accountName}',
+      when: t.createdAt,
+      selfLabel: 'Sender',
       note: t.sessionId.isEmpty
           ? null
           : 'If they say it has not arrived, share this receipt. Their bank can trace the session ID.',

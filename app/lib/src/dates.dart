@@ -8,6 +8,13 @@ String formatWhen(DateTime t) {
   return '${l.day} ${_months[l.month - 1]}, $hh:$mm';
 }
 
+/// "23 Oct 2026, 14:05:09" in the phone's local time, for receipts.
+String formatWhenFull(DateTime t) {
+  final l = t.toLocal();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${l.day} ${_months[l.month - 1]} ${l.year}, ${two(l.hour)}:${two(l.minute)}:${two(l.second)}';
+}
+
 /// "Today", "Yesterday" or "Mon, 21 Oct", for grouping activity by day.
 String dayLabel(DateTime t, {DateTime? now}) {
   final l = t.toLocal();
