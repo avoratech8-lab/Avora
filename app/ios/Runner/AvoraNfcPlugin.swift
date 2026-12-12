@@ -285,7 +285,7 @@ final class AvoraNfcPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCycleDelega
   }
 
   @objc(scene:willConnectToSession:options:)
-  func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UISceneConnectionOptions?) -> Bool {
+  func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions?) -> Bool {
     // A cold start: Home picks it up with takeLaunch.
     if let url = connectionOptions?.urlContexts.first?.url, url.scheme == "avora" {
       launch = url.absoluteString
