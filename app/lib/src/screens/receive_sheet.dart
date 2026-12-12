@@ -10,10 +10,12 @@ import '../pay_code.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'send_screen.dart';
+import 'tap_screens.dart';
 
 /// Account details and a QR code for adding money from any bank app, or
 /// being paid by another Avora customer.
-void showReceiveSheet(BuildContext context, String accountNumber) {
+void showReceiveSheet(BuildContext context, String accountNumber, {String tag = ''}) {
+  final code = PayCode(bankCode: PayCode.partnerBank, accountNumber: accountNumber, tag: tag);
   showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -31,15 +33,11 @@ void showReceiveSheet(BuildContext context, String accountNumber) {
               Text('Add money', style: theme.textTheme.titleLarge),
               const SizedBox(height: 6),
               Text(
-                'Transfer from any bank app to this account, or let an Avora user scan your code.',
+                'Transfer from any bank app to this account, or let an Avora user scan your code or tap phones.',
                 style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
               ),
               const SizedBox(height: 16),
-              Center(
-                child: PayQr(
-                  code: PayCode(bankCode: PayCode.partnerBank, accountNumber: accountNumber),
-                ),
-              ),
+              Center(child: PayQr(code: code)),
               const SizedBox(height: 16),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
@@ -71,6 +69,17 @@ void showReceiveSheet(BuildContext context, String accountNumber) {
                 style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
               ),
               const SizedBox(height: 16),
+              OutlinedButton.icon(
+                key: const Key('tap-to-receive'),
+                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+                onPressed: () {
+                  Navigator.pop(sheet);
+                  Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => TapToReceiveScreen(code: code)));
+                },
+                icon: const Icon(Icons.contactless_rounded),
+                label: const Text('Tap phones to receive'),
+              ),
+              const SizedBox(height: 12),
               Row(
                 children: [
                   Expanded(
@@ -80,7 +89,9 @@ void showReceiveSheet(BuildContext context, String accountNumber) {
                       onPressed: () {
                         Navigator.pop(sheet);
                         Navigator.of(context).push(
-                          MaterialPageRoute<void>(builder: (_) => RequestMoneyScreen(accountNumber: accountNumber)),
+                          MaterialPageRoute<void>(
+                            builder: (_) => RequestMoneyScreen(accountNumber: accountNumber, tag: tag),
+                          ),
                         );
                       },
                       icon: const Icon(Icons.request_page_outlined),
@@ -134,9 +145,12 @@ class PayQr extends StatelessWidget {
 
 /// Ask someone for an exact amount: a QR code to scan, or a message to send.
 class RequestMoneyScreen extends StatefulWidget {
-  const RequestMoneyScreen({super.key, required this.accountNumber});
+  const RequestMoneyScreen({super.key, required this.accountNumber, this.tag = ''});
 
   final String accountNumber;
+
+  /// My Avora tag, so Avora payers pay free and instant.
+  final String tag;
 
   @override
   State<RequestMoneyScreen> createState() => _RequestMoneyScreenState();
@@ -156,6 +170,7 @@ class _RequestMoneyScreenState extends State<RequestMoneyScreen> {
   PayCode get _code => PayCode(
     bankCode: PayCode.partnerBank,
     accountNumber: widget.accountNumber,
+    tag: widget.tag,
     amount: parseNaira(_amount.text.replaceAll(',', '')) ?? 0,
     note: _note.text.trim(),
   );
@@ -204,6 +219,15 @@ class _RequestMoneyScreenState extends State<RequestMoneyScreen> {
               label: 'Send request',
               onPressed: () => SharePlus.instance.share(ShareParams(text: code.requestText())),
             ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              key: const Key('request-tap'),
+              style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+              onPressed: () =>
+                  Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => TapToReceiveScreen(code: code))),
+              icon: const Icon(Icons.contactless_rounded),
+              label: const Text('Tap phones to receive'),
+            ),
           ],
         ),
       ),
@@ -230,7 +254,7 @@ class _ScanScreenState extends State<ScanScreen> {
       if (code == null) continue;
       _done = true;
       HapticFeedback.mediumImpact();
-      Navigator.of(context).pushReplacement(MaterialPageRoute<void>(builder: (_) => SendScreen(payCode: code)));
+      Navigator.of(context).pushReplacement(MaterialPageRoute<void>(builder: (_) => payCodeScreen(code)));
       return;
     }
     if (capture.barcodes.isNotEmpty) setState(() => _hint = "That isn't a payment code. Try an Avora QR code.");
@@ -279,6 +303,14 @@ class _ScanScreenState extends State<ScanScreen> {
                   style: theme.textTheme.bodyLarge?.copyWith(color: Colors.white),
                 ),
                 const SizedBox(height: 12),
+                TextButton.icon(
+                  key: const Key('scan-tap-instead'),
+                  onPressed: () =>
+                      Navigator.of(context)
+                          .pushReplacement(MaterialPageRoute<void>(builder: (_) => const TapToPayScreen())),
+                  icon: const Icon(Icons.contactless_rounded, color: Brand.orange),
+                  label: const Text('Tap a sticker or phone instead', style: TextStyle(color: Brand.orange)),
+                ),
                 TextButton(
                   onPressed: () =>
                       Navigator.of(context)

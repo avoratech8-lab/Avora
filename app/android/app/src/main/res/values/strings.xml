@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hce_service">Avora tap to receive</string>
+    <string name="hce_aid_group">Avora pay code</string>
+</resources>

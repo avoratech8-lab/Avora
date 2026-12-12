@@ -11,6 +11,10 @@ const (
 	Internet    Category = "internet"
 	Education   Category = "education" // exam PINs: WAEC, NECO, JAMB
 	Betting     Category = "betting"   // sportsbook wallet top-ups, 18+ only
+	Water       Category = "water"
+	Transport   Category = "transport"  // toll tags and transit cards
+	Government  Category = "government" // Remita RRR and state and federal tax
+	Insurance   Category = "insurance"  // by plate number or phone
 )
 
 type Plan struct {
@@ -36,6 +40,10 @@ type Biller struct {
 func (b Biller) byPhone() bool { return b.CustomerLabel == "Phone number" }
 
 func (b Biller) needsLookup() bool { return !b.byPhone() }
+
+// textID billers take letters as well as digits: betting user IDs and plate
+// numbers.
+func (b Biller) textID() bool { return b.Category == Betting || b.CustomerLabel == "Plate number" }
 
 // MaxCashback caps cashback on one payment.
 const MaxCashback = 500_00
@@ -67,14 +75,19 @@ func SandboxCatalog() []Biller {
 		}
 	}
 	var out []Biller
-	networks := [][2]string{{"mtn", "MTN"}, {"airtel", "Airtel"}, {"glo", "Glo"}, {"9mobile", "9mobile"}}
+	// Cashback in basis points by network, airtime then data. Networks pay
+	// aggregators different commissions, so the rates differ too.
+	networks := []struct {
+		id, name      string
+		airtime, data int64
+	}{{"mtn", "MTN", 400, 400}, {"airtel", "Airtel", 400, 400}, {"glo", "Glo", 600, 600}, {"9mobile", "9mobile", 500, 500}}
 	for _, n := range networks {
-		out = append(out, Biller{ID: n[0] + "-airtime", Name: n[1], Category: Airtime, CustomerLabel: "Phone number",
-			Plans: []Plan{}, MinAmount: naira(50), MaxAmount: naira(50_000), CashbackBps: 200})
+		out = append(out, Biller{ID: n.id + "-airtime", Name: n.name, Category: Airtime, CustomerLabel: "Phone number",
+			Plans: []Plan{}, MinAmount: naira(50), MaxAmount: naira(50_000), CashbackBps: n.airtime})
 	}
 	for _, n := range networks {
-		out = append(out, Biller{ID: n[0] + "-data", Name: n[1], Category: Data, CustomerLabel: "Phone number", Plans: data(n[0]),
-			CashbackBps: 300})
+		out = append(out, Biller{ID: n.id + "-data", Name: n.name, Category: Data, CustomerLabel: "Phone number",
+			Plans: data(n.id), CashbackBps: n.data})
 	}
 	discos := [][2]string{
 		{"ikedc", "Ikeja Electric"}, {"ekedc", "Eko Electric"}, {"aedc", "Abuja Electric"}, {"ibedc", "Ibadan Electric"},
@@ -82,26 +95,26 @@ func SandboxCatalog() []Biller {
 	}
 	for _, d := range discos {
 		out = append(out, Biller{ID: d[0], Name: d[1], Category: Electricity, CustomerLabel: "Meter number",
-			Plans: []Plan{}, MinAmount: naira(1_000), MaxAmount: naira(500_000)})
+			Plans: []Plan{}, MinAmount: naira(1_000), MaxAmount: naira(500_000), CashbackBps: 100})
 	}
 	out = append(out,
-		Biller{ID: "dstv", Name: "DStv", Category: TV, CustomerLabel: "Smartcard number", Plans: []Plan{
+		Biller{ID: "dstv", Name: "DStv", Category: TV, CustomerLabel: "Smartcard number", CashbackBps: 150, Plans: []Plan{
 			{"dstv-padi", "Padi", naira(4400)}, {"dstv-yanga", "Yanga", naira(6000)}, {"dstv-confam", "Confam", naira(11000)},
 			{"dstv-compact", "Compact", naira(19000)}, {"dstv-premium", "Premium", naira(44500)},
 		}},
-		Biller{ID: "gotv", Name: "GOtv", Category: TV, CustomerLabel: "IUC number", Plans: []Plan{
+		Biller{ID: "gotv", Name: "GOtv", Category: TV, CustomerLabel: "IUC number", CashbackBps: 150, Plans: []Plan{
 			{"gotv-smallie", "Smallie", naira(1900)}, {"gotv-jinja", "Jinja", naira(3900)}, {"gotv-jolli", "Jolli", naira(5800)},
 			{"gotv-max", "Max", naira(8500)}, {"gotv-supa", "Supa", naira(11400)},
 		}},
-		Biller{ID: "startimes", Name: "StarTimes", Category: TV, CustomerLabel: "Smartcard number", Plans: []Plan{
+		Biller{ID: "startimes", Name: "StarTimes", Category: TV, CustomerLabel: "Smartcard number", CashbackBps: 150, Plans: []Plan{
 			{"startimes-nova", "Nova", naira(1900)}, {"startimes-basic", "Basic", naira(3700)},
 			{"startimes-classic", "Classic", naira(5500)},
 		}},
-		Biller{ID: "spectranet", Name: "Spectranet", Category: Internet, CustomerLabel: "Customer ID", Plans: []Plan{
+		Biller{ID: "spectranet", Name: "Spectranet", Category: Internet, CustomerLabel: "Customer ID", CashbackBps: 200, Plans: []Plan{
 			{"spectranet-30gb", "30GB · 30 days", naira(10000)}, {"spectranet-65gb", "65GB · 30 days", naira(20000)},
 			{"spectranet-unlimited", "Unlimited · 30 days", naira(35000)},
 		}},
-		Biller{ID: "smile", Name: "Smile", Category: Internet, CustomerLabel: "Account number", Plans: []Plan{
+		Biller{ID: "smile", Name: "Smile", Category: Internet, CustomerLabel: "Account number", CashbackBps: 200, Plans: []Plan{
 			{"smile-6gb", "6GB · 30 days", naira(3000)}, {"smile-20gb", "20GB · 30 days", naira(8000)},
 			{"smile-unlimited", "Unlimited Lite · 30 days", naira(20000)},
 		}},
@@ -114,6 +127,30 @@ func SandboxCatalog() []Biller {
 		Biller{ID: "jamb", Name: "JAMB", Category: Education, CustomerLabel: "Profile code", Plans: []Plan{
 			{"jamb-utme", "UTME ePIN", naira(7700)}, {"jamb-de", "Direct Entry ePIN", naira(7700)},
 		}},
+	)
+	// Water, transport, government and insurance. Billers are samples until
+	// the aggregator's list is wired in.
+	for _, w := range [][2]string{{"lwc", "Lagos Water"}, {"fctwb", "FCT Water Board"}, {"kdwb", "Kaduna Water"}} {
+		out = append(out, Biller{ID: w[0], Name: w[1], Category: Water, CustomerLabel: "Customer number",
+			Plans: []Plan{}, MinAmount: naira(500), MaxAmount: naira(500_000), CashbackBps: 50})
+	}
+	out = append(out,
+		Biller{ID: "lcc", Name: "LCC toll", Category: Transport, CustomerLabel: "Tag account number",
+			Plans: []Plan{}, MinAmount: naira(500), MaxAmount: naira(100_000), CashbackBps: 100},
+		Biller{ID: "cowry", Name: "Cowry card", Category: Transport, CustomerLabel: "Card number",
+			Plans: []Plan{}, MinAmount: naira(200), MaxAmount: naira(50_000), CashbackBps: 100},
+		Biller{ID: "remita", Name: "Remita (RRR)", Category: Government, CustomerLabel: "RRR number",
+			Plans: []Plan{}, MinAmount: naira(100), MaxAmount: naira(5_000_000)},
+		Biller{ID: "lirs", Name: "Lagos tax (LIRS)", Category: Government, CustomerLabel: "Tax ID",
+			Plans: []Plan{}, MinAmount: naira(500), MaxAmount: naira(5_000_000)},
+		Biller{ID: "firs", Name: "Federal tax (FIRS)", Category: Government, CustomerLabel: "Tax ID",
+			Plans: []Plan{}, MinAmount: naira(500), MaxAmount: naira(5_000_000)},
+		Biller{ID: "motor3p", Name: "Third-party motor", Category: Insurance, CustomerLabel: "Plate number",
+			CashbackBps: 200, Plans: []Plan{{"motor3p-car", "Car · 1 year", naira(15_000)},
+				{"motor3p-bus", "Bus · 1 year", naira(20_000)}, {"motor3p-bike", "Motorcycle · 1 year", naira(5_000)}}},
+		Biller{ID: "gadget", Name: "Phone cover", Category: Insurance, CustomerLabel: "Phone number",
+			CashbackBps: 200, Plans: []Plan{{"gadget-basic", "Screen and theft · 1 year", naira(6_000)},
+				{"gadget-plus", "Full cover · 1 year", naira(12_000)}}},
 	)
 	books := [][2]string{
 		{"bet9ja", "Bet9ja"}, {"sportybet", "SportyBet"}, {"betking", "BetKing"}, {"1xbet", "1xBet"},

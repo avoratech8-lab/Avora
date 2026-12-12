@@ -14,6 +14,8 @@ List<Biller> demoBillers() {
   ];
 
   const networks = {'mtn': 'MTN', 'airtel': 'Airtel', 'glo': 'Glo', '9mobile': '9mobile'};
+  // Cashback in basis points, the same placeholders as the backend.
+  const networkBps = {'mtn': 400, 'airtel': 400, 'glo': 600, '9mobile': 500};
   const discos = {
     'ikedc': 'Ikeja Electric',
     'ekedc': 'Eko Electric',
@@ -42,7 +44,7 @@ List<Biller> demoBillers() {
         plans: const [],
         minAmount: 5000,
         maxAmount: 5000000,
-        cashbackBps: 200,
+        cashbackBps: networkBps[n.key]!,
       ),
     for (final n in networks.entries)
       Biller(
@@ -53,7 +55,7 @@ List<Biller> demoBillers() {
         plans: data(n.key),
         minAmount: 0,
         maxAmount: 0,
-        cashbackBps: 300,
+        cashbackBps: networkBps[n.key]!,
       ),
     for (final d in discos.entries)
       Biller(
@@ -64,9 +66,11 @@ List<Biller> demoBillers() {
         plans: const [],
         minAmount: 100000,
         maxAmount: 50000000,
+        cashbackBps: 100,
       ),
     Biller(
       id: 'dstv',
+      cashbackBps: 150,
       name: 'DStv',
       category: BillCategory.tv,
       customerLabel: 'Smartcard number',
@@ -82,6 +86,7 @@ List<Biller> demoBillers() {
     ),
     Biller(
       id: 'gotv',
+      cashbackBps: 150,
       name: 'GOtv',
       category: BillCategory.tv,
       customerLabel: 'IUC number',
@@ -97,6 +102,7 @@ List<Biller> demoBillers() {
     ),
     Biller(
       id: 'startimes',
+      cashbackBps: 150,
       name: 'StarTimes',
       category: BillCategory.tv,
       customerLabel: 'Smartcard number',
@@ -110,6 +116,7 @@ List<Biller> demoBillers() {
     ),
     Biller(
       id: 'spectranet',
+      cashbackBps: 200,
       name: 'Spectranet',
       category: BillCategory.internet,
       customerLabel: 'Customer ID',
@@ -123,6 +130,7 @@ List<Biller> demoBillers() {
     ),
     Biller(
       id: 'smile',
+      cashbackBps: 200,
       name: 'Smile',
       category: BillCategory.internet,
       customerLabel: 'Account number',
@@ -158,6 +166,89 @@ List<Biller> demoBillers() {
       category: BillCategory.education,
       customerLabel: 'Profile code',
       plans: [p('jamb-utme', 'UTME ePIN', 7700), p('jamb-de', 'Direct Entry ePIN', 7700)],
+      minAmount: 0,
+      maxAmount: 0,
+    ),
+    // Water, transport, government and insurance: the backend's samples.
+    for (final w in const {'lwc': 'Lagos Water', 'fctwb': 'FCT Water Board', 'kdwb': 'Kaduna Water'}.entries)
+      Biller(
+        id: w.key,
+        name: w.value,
+        category: BillCategory.water,
+        customerLabel: 'Customer number',
+        plans: const [],
+        minAmount: 50000,
+        maxAmount: 50000000,
+        cashbackBps: 50,
+      ),
+    Biller(
+      id: 'lcc',
+      name: 'LCC toll',
+      category: BillCategory.transport,
+      customerLabel: 'Tag account number',
+      plans: const [],
+      minAmount: 50000,
+      maxAmount: 10000000,
+      cashbackBps: 100,
+    ),
+    Biller(
+      id: 'cowry',
+      name: 'Cowry card',
+      category: BillCategory.transport,
+      customerLabel: 'Card number',
+      plans: const [],
+      minAmount: 20000,
+      maxAmount: 5000000,
+      cashbackBps: 100,
+    ),
+    Biller(
+      id: 'remita',
+      name: 'Remita (RRR)',
+      category: BillCategory.government,
+      customerLabel: 'RRR number',
+      plans: const [],
+      minAmount: 10000,
+      maxAmount: 500000000,
+    ),
+    Biller(
+      id: 'lirs',
+      name: 'Lagos tax (LIRS)',
+      category: BillCategory.government,
+      customerLabel: 'Tax ID',
+      plans: const [],
+      minAmount: 50000,
+      maxAmount: 500000000,
+    ),
+    Biller(
+      id: 'firs',
+      name: 'Federal tax (FIRS)',
+      category: BillCategory.government,
+      customerLabel: 'Tax ID',
+      plans: const [],
+      minAmount: 50000,
+      maxAmount: 500000000,
+    ),
+    Biller(
+      id: 'motor3p',
+      name: 'Third-party motor',
+      category: BillCategory.insurance,
+      customerLabel: 'Plate number',
+      cashbackBps: 200,
+      plans: [
+        p('motor3p-car', 'Car · 1 year', 15000),
+        p('motor3p-bus', 'Bus · 1 year', 20000),
+        p('motor3p-bike', 'Motorcycle · 1 year', 5000),
+      ],
+      minAmount: 0,
+      maxAmount: 0,
+    ),
+    Biller(
+      id: 'gadget',
+      name: 'Phone cover',
+      category: BillCategory.insurance,
+      customerLabel: 'Phone number',
+      cashbackBps: 200,
+      plans: [p('gadget-basic', 'Screen and theft · 1 year', 6000), p('gadget-plus', 'Full cover · 1 year', 12000)],
       minAmount: 0,
       maxAmount: 0,
     ),

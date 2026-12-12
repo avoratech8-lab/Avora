@@ -29,6 +29,7 @@ import (
 	"avora/backend/internal/auth"
 	"avora/backend/internal/bills"
 	"avora/backend/internal/cards"
+	"avora/backend/internal/circles"
 	"avora/backend/internal/disputes"
 	"avora/backend/internal/inbound"
 	"avora/backend/internal/insights"
@@ -38,6 +39,7 @@ import (
 	"avora/backend/internal/p2p"
 	"avora/backend/internal/rails"
 	"avora/backend/internal/referrals"
+	"avora/backend/internal/rewards"
 	"avora/backend/internal/savings"
 	"avora/backend/internal/schedules"
 	"avora/backend/internal/splits"
@@ -60,6 +62,8 @@ type Server struct {
 	Cards     *cards.Service
 	Schedules *schedules.Service
 	Splits    *splits.Service
+	Circles   *circles.Service
+	Rewards   *rewards.Service
 	Disputes  *disputes.Service
 	// Sandbox turns on test-only routes, such as making a card payment.
 	Sandbox       bool
@@ -110,6 +114,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/me/budgets/{category}", s.signedIn(s.setBudget))
 	mux.HandleFunc("GET /v1/me/roundup", s.signedIn(s.getRoundUp))
 	mux.HandleFunc("PUT /v1/me/roundup", s.signedIn(s.setRoundUp))
+	mux.HandleFunc("GET /v1/me/autosave", s.signedIn(s.getAutoSave))
+	mux.HandleFunc("PUT /v1/me/autosave", s.signedIn(s.setAutoSave))
 	mux.HandleFunc("GET /v1/cards", s.signedIn(s.listCards))
 	mux.HandleFunc("POST /v1/cards", s.signedIn(s.createCard))
 	mux.HandleFunc("POST /v1/cards/{id}/freeze", s.signedIn(s.freezeCard))
@@ -126,6 +132,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/splits/{id}", s.signedIn(s.getSplit))
 	mux.HandleFunc("POST /v1/splits/{id}/pay", s.signedIn(s.paySplit))
 	mux.HandleFunc("POST /v1/splits/{id}/decline", s.signedIn(s.declineSplit))
+	mux.HandleFunc("GET /v1/circles", s.signedIn(s.listCircles))
+	mux.HandleFunc("POST /v1/circles", s.signedIn(s.createCircle))
+	mux.HandleFunc("GET /v1/circles/{id}", s.signedIn(s.getCircle))
+	mux.HandleFunc("POST /v1/circles/{id}/join", s.signedIn(s.joinCircle))
+	mux.HandleFunc("POST /v1/circles/{id}/decline", s.signedIn(s.declineCircle))
+	mux.HandleFunc("POST /v1/circles/{id}/start", s.signedIn(s.startCircle))
+	mux.HandleFunc("POST /v1/circles/{id}/cancel", s.signedIn(s.cancelCircle))
+	mux.HandleFunc("POST /v1/circles/{id}/autopay", s.signedIn(s.circleAutopay))
+	mux.HandleFunc("POST /v1/circles/{id}/pay", s.signedIn(s.payCircle))
+	mux.HandleFunc("GET /v1/me/earnings", s.signedIn(s.earnings))
+	mux.HandleFunc("GET /v1/rewards", s.signedIn(s.getRewards))
+	mux.HandleFunc("POST /v1/rewards/checkin", s.signedIn(s.checkIn))
+	mux.HandleFunc("POST /v1/rewards/tasks/{id}/claim", s.signedIn(s.claimTask))
 	if s.Sandbox {
 		mux.HandleFunc("POST /v1/sandbox/cards/{id}/charge", s.signedIn(s.sandboxCharge))
 		mux.HandleFunc("POST /v1/sandbox/schedules/{id}/run", s.signedIn(s.sandboxRunSchedule))
@@ -156,6 +175,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/webhooks/inbound-credit", s.inboundCredit)
 	mux.HandleFunc("POST /v1/ops/transfers/{id}/resolve", s.opsOnly(s.resolveTransfer))
 	mux.HandleFunc("POST /v1/ops/savings/profit", s.opsOnly(s.shareProfit))
+	mux.HandleFunc("POST /v1/ops/savings/daily-profit", s.opsOnly(s.shareDailyProfit))
 	mux.HandleFunc("POST /v1/ops/support/{user_id}/reply", s.opsOnly(s.supportReply))
 	mux.HandleFunc("POST /v1/ops/disputes/{id}/close", s.opsOnly(s.closeDispute))
 	return mux
@@ -697,11 +717,12 @@ func (s *Server) validateBill(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) payBill(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		BillerID string `json:"biller_id"`
-		PlanCode string `json:"plan_code"`
-		Customer string `json:"customer"`
-		Amount   int64  `json:"amount"`
-		PIN      string `json:"pin"`
+		BillerID  string `json:"biller_id"`
+		PlanCode  string `json:"plan_code"`
+		Customer  string `json:"customer"`
+		Amount    int64  `json:"amount"`
+		PIN       string `json:"pin"`
+		VoucherID string `json:"voucher_id"`
 	}
 	if !readJSON(w, r, &body) {
 		return
@@ -721,6 +742,7 @@ func (s *Server) payBill(w http.ResponseWriter, r *http.Request) {
 		PlanCode:        body.PlanCode,
 		Customer:        body.Customer,
 		Amount:          body.Amount,
+		VoucherID:       body.VoucherID,
 	})
 	if err != nil {
 		s.fail(w, err)
@@ -758,7 +780,7 @@ func (s *Server) setRoundUp(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	ru, err := s.Savings.SetRoundUp(r.Context(), principal(r).WalletID, body.PotID, body.Step)
+	ru, err := s.Savings.SetRoundUp(r.Context(), principal(r).WalletID, body.PotID, body.Step, body.Percent)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -1173,6 +1195,27 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "split_settled", "You've already paid or declined this.")
 	case errors.Is(err, schedules.ErrInvalid), errors.Is(err, splits.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_request", friendly(err))
+	case errors.Is(err, circles.ErrNotFound):
+		writeError(w, http.StatusNotFound, "circle_not_found", "We couldn't find that circle.")
+	case errors.Is(err, circles.ErrNotMember):
+		writeError(w, http.StatusForbidden, "not_member", "You haven't joined this circle.")
+	case errors.Is(err, circles.ErrPaid):
+		writeError(w, http.StatusConflict, "circle_paid", "You've already paid for this round.")
+	case errors.Is(err, circles.ErrState):
+		writeError(w, http.StatusConflict, "circle_state", friendly(err))
+	case errors.Is(err, circles.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "invalid_request", friendly(err))
+	case errors.Is(err, bills.ErrVoucher):
+		writeError(w, http.StatusUnprocessableEntity, "voucher",
+			friendly(errors.New(strings.TrimPrefix(err.Error(), bills.ErrVoucher.Error()+": "))))
+	case errors.Is(err, rewards.ErrCheckedIn):
+		writeError(w, http.StatusConflict, "checked_in", "You've already checked in today. Come back tomorrow.")
+	case errors.Is(err, rewards.ErrNotDone):
+		writeError(w, http.StatusConflict, "task_not_done", "Finish this task first, then claim your reward.")
+	case errors.Is(err, rewards.ErrClaimed):
+		writeError(w, http.StatusConflict, "task_claimed", "You've already claimed this reward.")
+	case errors.Is(err, rewards.ErrUnknownTask):
+		writeError(w, http.StatusNotFound, "not_found", "We couldn't find that task.")
 	case errors.Is(err, cards.ErrNotFound):
 		writeError(w, http.StatusNotFound, "card_not_found", "We couldn't find that card.")
 	case errors.Is(err, cards.ErrTooMany):

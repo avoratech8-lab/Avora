@@ -131,7 +131,19 @@ class Transfer {
   bool get isFinal => status == TransferStatus.delivered || status == TransferStatus.refunded;
 }
 
-enum BillCategory { airtime, data, electricity, tv, internet, education, betting }
+enum BillCategory {
+  airtime,
+  data,
+  electricity,
+  tv,
+  internet,
+  education,
+  betting,
+  water,
+  transport,
+  government,
+  insurance,
+}
 
 BillCategory billCategory(String s) => BillCategory.values.where((c) => c.name == s).firstOrNull ?? BillCategory.tv;
 
@@ -190,6 +202,9 @@ class Biller {
   bool get byPhone => customerLabel == 'Phone number';
   bool get needsLookup => !byPhone;
 
+  /// Betting user IDs and plate numbers take letters as well as digits.
+  bool get textId => category == BillCategory.betting || customerLabel == 'Plate number';
+
   int cashback(int amount) => (amount * cashbackBps ~/ 10000).clamp(0, maxCashback);
 
   /// "2%" or "2.5%".
@@ -209,6 +224,7 @@ class BillPayment {
     required this.customerName,
     required this.amount,
     this.cashback = 0,
+    this.voucherAmount = 0,
     required this.status,
     required this.token,
     required this.reference,
@@ -226,6 +242,7 @@ class BillPayment {
     customerName: j['customer_name'] as String? ?? '',
     amount: j['amount'] as int,
     cashback: j['cashback'] as int? ?? 0,
+    voucherAmount: j['voucher_amount'] as int? ?? 0,
     status: switch (j['status'] as String) {
       'success' => BillStatus.success,
       'refunded' => BillStatus.refunded,
@@ -246,6 +263,7 @@ class BillPayment {
   final String customerName;
   final int amount;
   final int cashback; // earned back; 0 if refunded
+  final int voucherAmount; // taken off by a voucher; the wallet paid amount - voucherAmount
   final BillStatus status;
   final String token; // electricity token or exam PIN
   final String reference;
@@ -291,6 +309,7 @@ class SavingsPot {
     required this.expectedRateBps,
     required this.open,
     required this.createdAt,
+    this.profitLastDay = 0,
   });
 
   factory SavingsPot.fromJson(Map<String, dynamic> j) => SavingsPot(
@@ -305,6 +324,7 @@ class SavingsPot {
     expectedRateBps: j['expected_rate_bps'] as int? ?? 0,
     open: j['status'] != 'closed',
     createdAt: DateTime.parse(j['created_at'] as String),
+    profitLastDay: j['profit_last_day'] as int? ?? 0,
   );
 
   final String id;
@@ -318,6 +338,7 @@ class SavingsPot {
   final int expectedRateBps;
   final bool open;
   final DateTime createdAt;
+  final int profitLastDay; // goal pots: yesterday's profit share
 
   bool isMatured(DateTime now) => maturesAt == null || !now.isBefore(maturesAt!);
   double get progress => target <= 0 ? 0 : (balance / target).clamp(0, 1).toDouble();
@@ -552,6 +573,10 @@ const spendCategories = [
   'internet',
   'education',
   'betting',
+  'water',
+  'transport',
+  'government',
+  'insurance',
   'other',
 ];
 
@@ -719,18 +744,27 @@ class CardList {
 
 /// Saving the change from each payment into a goal pot.
 class RoundUp {
-  const RoundUp({required this.potId, required this.step});
+  const RoundUp({required this.potId, required this.step, this.percent = 0});
 
-  factory RoundUp.fromJson(Map<String, dynamic> j) =>
-      RoundUp(potId: j['pot_id'] as String? ?? '', step: j['step'] as int? ?? 10000);
+  factory RoundUp.fromJson(Map<String, dynamic> j) => RoundUp(
+    potId: j['pot_id'] as String? ?? '',
+    step: j['step'] as int? ?? 10000,
+    percent: j['percent'] as int? ?? 0,
+  );
 
   final String potId; // '' when off
-  final int step; // kobo: 1000, 10000 or 100000
+  final int step; // kobo: 1000, 10000 or 100000; 0 when not rounding up
+  final int percent; // spend & save: 0 to 10% of each payment
 
   bool get on => potId.isNotEmpty;
 
-  /// What a payment of [amount] would save.
-  int extraFor(int amount) => !on || amount % step == 0 ? 0 : step - amount % step;
+  /// What a payment of [amount] would save: the change up to the next
+  /// [step], plus [percent] of it.
+  int extraFor(int amount) {
+    if (!on || amount <= 0) return 0;
+    var extra = step > 0 && amount % step != 0 ? step - amount % step : 0;
+    return extra + amount * percent ~/ 100;
+  }
 }
 
 /// How often a scheduled payment runs.
@@ -1034,6 +1068,8 @@ enum ProblemReason {
   wrongAmount('wrong_amount', 'The amount is wrong'),
   notMe('not_me', "I didn't make this payment"),
   chargedTwice('charged_twice', 'I was charged twice'),
+  wrongAccount('wrong_account', 'I sent it to the wrong account'),
+  scam('scam', 'I was scammed'),
   other('other', 'Something else');
 
   const ProblemReason(this.code, this.label);
@@ -1088,4 +1124,292 @@ class ProblemReport {
   final String answer;
   final DateTime createdAt;
   final DateTime? closedAt;
+}
+
+enum CircleFrequency {
+  weekly('Every week', 'week'),
+  monthly('Every month', 'month');
+
+  const CircleFrequency(this.label, this.unit);
+
+  final String label;
+  final String unit;
+
+  static CircleFrequency parse(String s) => values.firstWhere((f) => f.name == s, orElse: () => monthly);
+}
+
+enum CircleStatus { forming, active, done, cancelled }
+
+enum CircleMemberStatus { invited, joined, declined }
+
+class CircleMember {
+  const CircleMember({
+    required this.name,
+    required this.tag,
+    required this.position,
+    required this.status,
+    this.paid = false,
+    this.received = false,
+    this.autopay = false,
+    this.you = false,
+  });
+
+  factory CircleMember.fromJson(Map<String, dynamic> j) => CircleMember(
+    name: j['name'] as String? ?? '',
+    tag: j['tag'] as String? ?? '',
+    position: j['position'] as int? ?? 0,
+    status: CircleMemberStatus.values.firstWhere(
+      (s) => s.name == j['status'],
+      orElse: () => CircleMemberStatus.invited,
+    ),
+    paid: j['paid'] as bool? ?? false,
+    received: j['received'] as bool? ?? false,
+    autopay: j['autopay'] as bool? ?? false,
+    you: j['you'] as bool? ?? false,
+  );
+
+  final String name;
+  final String tag;
+  final int position; // payout order, from 1
+  final CircleMemberStatus status;
+  final bool paid; // for the round being collected
+  final bool received; // has taken the pot
+  final bool autopay;
+  final bool you;
+
+  String get label => name.isNotEmpty ? name : (tag.isNotEmpty ? '@$tag' : 'Avora customer');
+}
+
+/// A savings circle (ajo, esusu): everyone puts in the same amount each
+/// week or month, and each round one member takes the whole pot.
+class SavingsCircle {
+  SavingsCircle({
+    required this.id,
+    required this.name,
+    required this.amount,
+    required this.frequency,
+    required this.status,
+    required this.round,
+    required this.rounds,
+    required this.pot,
+    required this.collected,
+    required this.paidOut,
+    required this.payoutTo,
+    required this.creator,
+    required this.mine,
+    required this.myTurn,
+    required this.members,
+    required this.createdAt,
+    this.dueAt,
+    this.startedAt,
+  });
+
+  factory SavingsCircle.fromJson(Map<String, dynamic> j) => SavingsCircle(
+    id: j['id'] as String,
+    name: j['name'] as String,
+    amount: j['amount'] as int,
+    frequency: CircleFrequency.parse(j['frequency'] as String? ?? ''),
+    status: CircleStatus.values.firstWhere((s) => s.name == j['status'], orElse: () => CircleStatus.forming),
+    round: j['round'] as int? ?? 0,
+    rounds: j['rounds'] as int? ?? 0,
+    pot: j['pot'] as int? ?? 0,
+    collected: j['collected'] as int? ?? 0,
+    paidOut: j['paid_out'] as int? ?? 0,
+    payoutTo: j['payout_to'] as String? ?? '',
+    creator: j['creator'] as String? ?? '',
+    mine: j['mine'] as bool? ?? false,
+    myTurn: j['my_turn'] as int? ?? 0,
+    members: [for (final m in (j['members'] as List? ?? const [])) CircleMember.fromJson(m as Map<String, dynamic>)],
+    createdAt: DateTime.parse(j['created_at'] as String),
+    dueAt: j['due_at'] == null ? null : DateTime.parse(j['due_at'] as String),
+    startedAt: j['started_at'] == null ? null : DateTime.parse(j['started_at'] as String),
+  );
+
+  final String id;
+  final String name;
+  final int amount; // each member, each round
+  final CircleFrequency frequency;
+  final CircleStatus status;
+  final int round; // being collected; 0 until it starts
+  final int rounds;
+  final int pot; // each payout
+  final int collected; // this round so far
+  final int paidOut;
+  final String payoutTo; // this round's member, "Name (@tag)"
+  final String creator;
+  final bool mine; // the viewer started it
+  final int myTurn; // the viewer's round, 0 if they haven't joined
+  final List<CircleMember> members; // in payout order
+  final DateTime createdAt;
+  final DateTime? dueAt;
+  final DateTime? startedAt;
+
+  CircleMember? get me => members.where((m) => m.you).firstOrNull;
+
+  List<CircleMember> get joined => members.where((m) => m.status == CircleMemberStatus.joined).toList();
+
+  /// The viewer has an invitation to answer.
+  bool get invited => status == CircleStatus.forming && me?.status == CircleMemberStatus.invited;
+
+  /// The viewer still owes this round's contribution.
+  bool get owing => status == CircleStatus.active && myTurn > 0 && !(me?.paid ?? true);
+}
+
+/// Money Avora paid the customer: cashback, savings profit and invite
+/// rewards.
+class Earnings {
+  const Earnings({
+    required this.today,
+    required this.month,
+    required this.allTime,
+    required this.bySource,
+    required this.monthBy,
+  });
+
+  factory Earnings.fromJson(Map<String, dynamic> j) => Earnings(
+    today: j['today'] as int? ?? 0,
+    month: j['month'] as int? ?? 0,
+    allTime: j['all_time'] as int? ?? 0,
+    bySource: {for (final e in ((j['by_source'] as Map?) ?? const {}).entries) e.key as String: e.value as int},
+    monthBy: {for (final e in ((j['month_by'] as Map?) ?? const {}).entries) e.key as String: e.value as int},
+  );
+
+  final int today;
+  final int month;
+  final int allTime;
+  final Map<String, int> bySource; // cashback, profit, referrals, rewards
+  final Map<String, int> monthBy;
+}
+
+/// What a check-in day or a reward task pays: cash into the balance, or a
+/// voucher off a bill.
+class RewardPrize {
+  const RewardPrize({this.cash = 0, this.voucher = 0, this.category, this.minSpend = 0});
+
+  factory RewardPrize.fromJson(Map<String, dynamic> j) => RewardPrize(
+    cash: j['cash'] as int? ?? 0,
+    voucher: j['voucher'] as int? ?? 0,
+    category: _category(j['category'] as String?),
+    minSpend: j['min_spend'] as int? ?? 0,
+  );
+
+  final int cash;
+  final int voucher;
+  final BillCategory? category; // null: any bill but betting
+  final int minSpend;
+
+  int get value => cash + voucher;
+}
+
+BillCategory? _category(String? c) => c == null || c.isEmpty ? null : billCategory(c);
+
+/// Money off a bill.
+class Voucher {
+  const Voucher({
+    required this.id,
+    required this.category,
+    required this.amount,
+    required this.minSpend,
+    required this.source,
+    required this.expiresAt,
+  });
+
+  factory Voucher.fromJson(Map<String, dynamic> j) => Voucher(
+    id: j['id'] as String,
+    category: _category(j['category'] as String?),
+    amount: j['amount'] as int,
+    minSpend: j['min_spend'] as int? ?? 0,
+    source: j['source'] as String? ?? '',
+    expiresAt: DateTime.parse(j['expires_at'] as String),
+  );
+
+  final String id;
+  final BillCategory? category; // null: any bill but betting
+  final int amount;
+  final int minSpend;
+  final String source;
+  final DateTime expiresAt;
+
+  /// Whether it can pay part of a [amount] bill in [c].
+  bool fits(BillCategory c, int amount) =>
+      c != BillCategory.betting && (category == null || category == c) && amount >= minSpend && amount > 100;
+
+  /// What it takes off a [amount] bill: the bill always costs at least ₦1.
+  int off(int amount) => amount - 100 < this.amount ? amount - 100 : this.amount;
+}
+
+class RewardTask {
+  const RewardTask({
+    required this.id,
+    required this.title,
+    required this.prize,
+    this.done = false,
+    this.claimed = false,
+  });
+
+  factory RewardTask.fromJson(Map<String, dynamic> j) => RewardTask(
+    id: j['id'] as String,
+    title: j['title'] as String,
+    prize: RewardPrize.fromJson(j['prize'] as Map<String, dynamic>),
+    done: j['done'] as bool? ?? false,
+    claimed: j['claimed'] as bool? ?? false,
+  );
+
+  final String id;
+  final String title;
+  final RewardPrize prize;
+  final bool done;
+  final bool claimed;
+}
+
+/// Everything the Rewards tab shows.
+class RewardsSummary {
+  const RewardsSummary({
+    required this.streak,
+    required this.checkedInToday,
+    required this.checkinPrizes,
+    required this.vouchers,
+    required this.tasks,
+    required this.cashbackMonth,
+    required this.rewardsMonth,
+  });
+
+  factory RewardsSummary.fromJson(Map<String, dynamic> j) => RewardsSummary(
+    streak: j['streak'] as int? ?? 0,
+    checkedInToday: j['checked_in_today'] as bool? ?? false,
+    checkinPrizes: [
+      for (final p in (j['checkin_prizes'] as List? ?? const [])) RewardPrize.fromJson(p as Map<String, dynamic>),
+    ],
+    vouchers: [for (final v in (j['vouchers'] as List? ?? const [])) Voucher.fromJson(v as Map<String, dynamic>)],
+    tasks: [for (final t in (j['tasks'] as List? ?? const [])) RewardTask.fromJson(t as Map<String, dynamic>)],
+    cashbackMonth: j['cashback_month'] as int? ?? 0,
+    rewardsMonth: j['rewards_month'] as int? ?? 0,
+  );
+
+  final int streak; // days in a row, 0 to 7
+  final bool checkedInToday;
+  final List<RewardPrize> checkinPrizes; // days 1 to 7
+  final List<Voucher> vouchers;
+  final List<RewardTask> tasks;
+  final int cashbackMonth;
+  final int rewardsMonth;
+
+  /// The prize the next check-in pays.
+  RewardPrize get nextPrize => checkinPrizes[checkedInToday ? streak % 7 : streak % 7];
+}
+
+/// Each evening, wallet money above [keep] moves into a goal pot.
+class AutoSave {
+  const AutoSave({this.potId = '', this.keep = 0});
+
+  factory AutoSave.fromJson(Map<String, dynamic> j) =>
+      AutoSave(potId: j['pot_id'] as String? ?? '', keep: j['keep'] as int? ?? 0);
+
+  final String potId; // '' when off
+  final int keep;
+
+  bool get on => potId.isNotEmpty;
+
+  /// The smallest sweep: less than this stays in the wallet.
+  static const minSweep = 10000;
 }

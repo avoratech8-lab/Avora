@@ -5,6 +5,7 @@ import '../app.dart';
 import '../dates.dart';
 import '../ui/theme.dart';
 import 'bill_receipt_screen.dart';
+import 'circle_screens.dart';
 import 'insights_screen.dart';
 import 'schedule_screens.dart';
 import 'split_screens.dart';
@@ -48,6 +49,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     'security' => (Icons.shield_outlined, Brand.danger),
     'budget' => (Icons.flag_outlined, Brand.warning),
     'split' => (Icons.call_split_rounded, const Color(0xFF9333EA)),
+    'circle' => (Icons.diversity_3_rounded, const Color(0xFF9333EA)),
     'schedule' => (Icons.event_repeat_rounded, Brand.blue),
     'card' => (Icons.credit_card_rounded, const Color(0xFF2563EB)),
     _ => (Icons.campaign_outlined, Brand.navy),
@@ -59,6 +61,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       'bill' => BillReceiptScreen(paymentId: n.ref),
       'budget' => const InsightsScreen(),
       'split' => SplitScreen(splitId: n.ref),
+      'circle' => CircleScreen(circleId: n.ref),
       'schedule' => const SchedulesScreen(),
       _ => null,
     };

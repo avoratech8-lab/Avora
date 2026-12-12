@@ -4,7 +4,9 @@ import 'package:avora/src/app.dart';
 import 'package:avora/src/credentials.dart';
 import 'package:avora/src/pay_code.dart';
 import 'package:avora/src/recipients.dart';
+import 'package:avora/src/money.dart';
 import 'package:avora/src/screens/send_screen.dart';
+import 'package:avora/src/screens/wealth_screens.dart';
 import 'package:avora/src/security.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,6 +41,22 @@ class FakeBiometrics implements Biometrics {
     asked++;
     return true;
   }
+}
+
+/// Scrolls the visible page until [f] is on screen and clear of the bars.
+Future<void> scrollTo(WidgetTester tester, Finder f) async {
+  await tester.scrollUntilVisible(f, 200, scrollable: find.byType(Scrollable).first);
+  await tester.ensureVisible(f);
+  await tester.pumpAndSettle();
+}
+
+/// Activity opens from "See all" under Home's recent activity.
+Future<void> openActivity(WidgetTester tester) async {
+  await tester.scrollUntilVisible(find.byKey(const Key('see-all')), 200, scrollable: find.byType(Scrollable).first);
+  await tester.ensureVisible(find.byKey(const Key('see-all')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const Key('see-all')));
+  await tester.pumpAndSettle();
 }
 
 Future<void> openMe(WidgetTester tester, Key item) async {
@@ -121,13 +139,14 @@ void main() {
     expect(recipients.items.single.accountNumber, '0123456781');
 
     // Activity tab filters.
-    await tester.tap(find.text('Activity'));
-    await tester.pumpAndSettle();
+    await openActivity(tester);
     expect(find.text('Transfer to DEMO USER 6781 (0123456781)'), findsOneWidget);
     await tester.tap(find.text('Money in').last);
     await tester.pumpAndSettle();
     expect(find.text('Transfer to DEMO USER 6781 (0123456781)'), findsNothing);
     expect(find.text('Welcome credit (demo money)'), findsWidgets);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     // Sign out from Me returns to the welcome screen and forgets recipients.
     await tester.tap(find.text('Me'));
@@ -176,18 +195,18 @@ void main() {
     expect(find.byKey(const Key('cashback-note')), findsOneWidget);
     await tester.tap(find.byKey(const Key('bill-continue')));
     await tester.pumpAndSettle();
-    expect(find.text('+₦45.00'), findsOneWidget);
+    expect(find.text('+₦60.00'), findsOneWidget); // 4% on Airtel data
     await tester.tap(find.byKey(const Key('confirm')));
     await tester.pumpAndSettle();
     await typeOnPad(tester, '135790');
     expect(find.text('Successful'), findsOneWidget);
     expect(find.text('Data sent to 08021234567.'), findsOneWidget);
-    expect(find.text('+₦45.00 to your wallet'), findsOneWidget);
+    expect(find.text('+₦60.00 to your wallet'), findsOneWidget);
 
     // ₦1,500 for the bundle, ₦45 (3%) back.
     await tester.tap(find.byKey(const Key('done')));
     await tester.pumpAndSettle();
-    expect(find.text('₦48,545.00'), findsOneWidget);
+    expect(find.text('₦48,560.00'), findsOneWidget);
   });
 
   testWidgets('electricity shows the meter name and a token', (tester) async {
@@ -226,8 +245,7 @@ void main() {
 
     await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Activity'));
-    await tester.pumpAndSettle();
+    await openActivity(tester);
     await tester.tap(find.textContaining('Refund:'));
     await tester.pumpAndSettle();
     expect(find.text("Didn't go through"), findsOneWidget);
@@ -251,6 +269,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('pot-create')));
     await tester.pumpAndSettle();
+    await scrollTo(tester, find.text('Rent'));
     expect(find.text('Rent'), findsOneWidget);
     expect(find.text('10% of ₦100,000.00'), findsOneWidget);
 
@@ -269,7 +288,12 @@ void main() {
 
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('savings-total'), skipOffstage: false), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('savings-total')),
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.byKey(const Key('savings-total')), findsOneWidget);
     expect((await api.wallet()).balance, DemoAvoraApi.welcomeCredit - 1500000);
   });
 
@@ -281,6 +305,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Savings').last);
     await tester.pumpAndSettle();
+    await scrollTo(tester, find.text('School fees'));
     await tester.tap(find.text('School fees'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('pot-break')));
@@ -518,6 +543,9 @@ void main() {
     await tester.pumpAndSettle();
 
     // Claim @ada from the Home card.
+    await tester.scrollUntilVisible(find.byKey(const Key('claim-tag')), 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.byKey(const Key('claim-tag')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('claim-tag')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('profile-name')), 'Ada Obi');
@@ -555,9 +583,9 @@ void main() {
 
     await tester.tap(find.byKey(const Key('done')));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.byKey(const Key('balance')), -200, scrollable: find.byType(Scrollable).first);
     expect(find.text('₦48,800.00'), findsOneWidget);
-    await tester.tap(find.text('Activity'));
-    await tester.pumpAndSettle();
+    await openActivity(tester);
     await tester.tap(find.text('To Tolu Adeyemi (@tolu)'));
     await tester.pumpAndSettle();
     expect(find.text('Sent'), findsOneWidget);
@@ -604,6 +632,8 @@ void main() {
     expect(find.text('Your Result checker PIN'), findsOneWidget);
     await tester.tap(find.byKey(const Key('done')));
     await tester.pumpAndSettle();
+    await tester.pageBack(); // from All services
+    await tester.pumpAndSettle();
     expect(find.text('₦44,100.00'), findsOneWidget);
   });
 
@@ -621,8 +651,7 @@ void main() {
     await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Activity'));
-    await tester.pumpAndSettle();
+    await openActivity(tester);
     expect(
       find.descendant(of: find.byKey(const Key('insights-card')), matching: find.text('₦4,500.00')),
       findsOneWidget,
@@ -850,8 +879,7 @@ void main() {
     await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Activity'));
-    await tester.pumpAndSettle();
+    await openActivity(tester);
     await tester.tap(find.textContaining('DEMO USER 6781').first);
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
@@ -872,8 +900,278 @@ void main() {
 
     await tester.tap(find.byKey(const Key('done')));
     await tester.pumpAndSettle();
+    await tester.pageBack(); // the Activity page
+    await tester.pumpAndSettle();
     await openMe(tester, const Key('my-reports'));
     expect(find.text('Looking into it'), findsOneWidget);
     expect(find.text('Mum says nothing came'), findsOneWidget);
+  });
+
+  testWidgets('start a savings circle, friends join, start it and pay round 1', (tester) async {
+    final store = MemoryKeyValueStore();
+    final creds = await Credentials.load(store);
+    final recipients = await RecentRecipients.load(store);
+    var now = DateTime.now();
+    final api = DemoAvoraApi(credentials: creds, clock: () => now);
+    await signedIn(api);
+    await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Savings').last);
+    await tester.pumpAndSettle();
+    await scrollTo(tester, find.byKey(const Key('savings-circles')));
+    await tester.tap(find.byKey(const Key('savings-circles')));
+    await tester.pumpAndSettle();
+    expect(find.text('Ajo, without the worry'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('circle-new')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('circle-name')), 'Office ajo');
+    await tester.enterText(find.byKey(const Key('circle-amount')), '5000');
+    for (final who in ['@tolu', '@chidi']) {
+      await tester.enterText(find.byKey(const Key('circle-person')), who);
+      await tester.tap(find.byKey(const Key('circle-add')));
+      await tester.pumpAndSettle();
+    }
+    expect(find.textContaining('3 people × ₦5,000 = a ₦15,000 pot every month'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('circle-create')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 of 3 have joined'), findsOneWidget);
+
+    // The demo friends join a few seconds later.
+    now = now.add(const Duration(seconds: 7));
+    await tester.pump(const Duration(seconds: 5)); // let the message go
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('circle-Office ajo')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('circle-start')));
+    await tester.pumpAndSettle();
+    expect(find.text('₦0 of ₦15,000 in'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5)); // let the message go
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('circle-pay')));
+    await tester.pumpAndSettle();
+    await typeOnPad(tester, '135790');
+    expect(find.text('₦5,000 of ₦15,000 in'), findsOneWidget);
+    expect((await api.wallet()).balance, DemoAvoraApi.welcomeCredit - 500000);
+  });
+
+  testWidgets('All services: search finds savings circles', (tester) async {
+    final (api, creds, recipients) = await demo();
+    await signedIn(api);
+    await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('services-search')), 'ajo');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('service-circles')), findsOneWidget);
+    expect(find.byKey(const Key('service-airtime')), findsNothing);
+    await tester.tap(find.byKey(const Key('service-circles')));
+    await tester.pumpAndSettle();
+    expect(find.text('Savings circles'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('services-search')), '');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('service-circles-recent')), findsOneWidget);
+  });
+
+  testWidgets('report money sent to the wrong account from the help centre', (tester) async {
+    final (api, creds, recipients) = await demo();
+    await signedIn(api);
+    await api.send(
+      bankCode: '058',
+      accountNumber: '0123456781',
+      amount: 150000,
+      narration: '',
+      pin: '135790',
+      idempotencyKey: 'x',
+    );
+    await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
+    await tester.pumpAndSettle();
+
+    await openMe(tester, const Key('help'));
+    await tester.tap(find.byKey(const Key('help-wrong-account')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pick-payment-0')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Report it today'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('send-report')));
+    await tester.pumpAndSettle();
+    expect(find.text("Report sent. We'll reply in your notifications."), findsOneWidget);
+    expect((await api.problemReports()).single.reason, ProblemReason.wrongAccount);
+  });
+
+  testWidgets('Home shows what Avora paid you after cashback', (tester) async {
+    final (api, creds, recipients) = await demo();
+    await signedIn(api);
+    final mtn = (await api.billers()).firstWhere((b) => b.category == BillCategory.airtime);
+    await api.payBill(billerId: mtn.id, customer: '08031234567', amount: 100000, pin: '135790', idempotencyKey: 'b');
+    await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Avora paid you ₦40.00 this month'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('earned-strip')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('earned-month')), findsOneWidget);
+    expect(find.text('₦40.00'), findsWidgets);
+  });
+
+  testWidgets('check in from Home, then use a voucher at checkout from the Rewards tab', (tester) async {
+    final (api, creds, recipients) = await demo();
+    await signedIn(api);
+    await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
+    await tester.pumpAndSettle();
+
+    // Cashback badges on Home, and a one-tap check-in.
+    expect(find.byKey(const Key('badge-airtime')), findsOneWidget);
+    expect(find.text('Check in today for ₦10'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('home-checkin')));
+    await tester.pumpAndSettle();
+    expect(find.text('You got ₦10 for checking in'), findsOneWidget);
+    expect(find.text('1-day streak'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    // The Rewards tab: claim the welcome voucher, then use it on data.
+    await tester.tap(find.text('Rewards'));
+    await tester.pumpAndSettle();
+    expect(find.text('Come back tomorrow for ₦10'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('claim-task-welcome')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.byKey(const Key('claim-task-welcome')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('claim-task-welcome')));
+    await tester.pumpAndSettle();
+    expect(find.text('You got a ₦100 data voucher'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    final voucher = (await api.rewards()).vouchers.single;
+    await tester.scrollUntilVisible(
+      find.byKey(Key('voucher-card-${voucher.id}')),
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.descendant(of: find.byKey(Key('voucher-card-${voucher.id}')), matching: find.text('Use')));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byKey(const Key('bill-customer')), '08031234567');
+    await tester.tap(find.byKey(const Key('plan-mtn-1gb-1d')));
+    await tester.pumpAndSettle();
+    expect(find.text('Voucher: ₦100.00 off'), findsOneWidget);
+    expect(find.text('Pay ₦400.00'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('bill-continue')));
+    await tester.pumpAndSettle();
+    expect(find.text('−₦100.00'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('confirm')));
+    await tester.pumpAndSettle();
+    await typeOnPad(tester, '135790');
+    expect(find.text('Successful'), findsOneWidget);
+    expect((await api.rewards()).vouchers, isEmpty);
+  });
+
+  testWidgets('see how savings grow, and turn on auto-save', (tester) async {
+    final (api, creds, recipients) = await demo();
+    await signedIn(api);
+    await api.createPot(kind: PotKind.goal, name: 'Rainy day', amount: 1000000, idempotencyKey: 'g');
+    await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Savings').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Goal pots grow every day'), findsOneWidget);
+
+    await tester.scrollUntilVisible(find.byKey(const Key('growth')), 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.byKey(const Key('growth')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('growth')));
+    await tester.pumpAndSettle();
+    // ₦50,000 and ₦20,000 a month for a year: ₦270,000 in, plus profit.
+    expect(
+      find.text('You put in ₦270,000.00 · profit ${formatNaira(growDaily(5000000, 2000000, 12, 800) - 27000000)}'),
+      findsOneWidget,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(find.byKey(const Key('autosave')), 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.byKey(const Key('autosave')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('autosave')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('autosave-keep')), '10000');
+    await tester.tap(find.byKey(const Key('autosave-save')));
+    await tester.pumpAndSettle();
+    expect(find.text('Auto-save is on'), findsOneWidget);
+    expect((await api.autoSave()).keep, 1000000);
+  });
+
+  testWidgets('pay a Remita RRR and buy motor insurance by plate number', (tester) async {
+    final (api, creds, recipients) = await demo();
+    await signedIn(api);
+    await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('services-search')), 'rrr');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('service-government')));
+    await tester.pumpAndSettle();
+    expect(find.text('Government and tax'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('bill-customer')), '123456789012');
+    await tester.enterText(find.byKey(const Key('bill-amount')), '25000');
+    await tester.pumpAndSettle();
+    expect(find.text('DEMO CUSTOMER 9012'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('bill-continue')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirm')));
+    await tester.pumpAndSettle();
+    await typeOnPad(tester, '135790');
+    expect(find.text('Successful'), findsOneWidget);
+
+    final motor = await api.payBill(
+      billerId: 'motor3p',
+      planCode: 'motor3p-car',
+      customer: 'LND123AB',
+      amount: 0,
+      pin: '135790',
+      idempotencyKey: 'm',
+    );
+    expect((motor.status, motor.amount, motor.cashback), (BillStatus.success, 1500000, 30000));
+  });
+
+  testWidgets('airtime for many numbers with one PIN', (tester) async {
+    final (api, creds, recipients) = await demo();
+    await signedIn(api);
+    await tester.pumpWidget(AvoraApp(api: api, credentials: creds, recipients: recipients));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('services-search')), 'family');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('service-bulk-airtime')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('bulk-amount')), '1000');
+    await tester.enterText(find.byKey(const Key('bulk-phone-0')), '08031234567');
+    await tester.enterText(find.byKey(const Key('bulk-phone-1')), '08051234567');
+    await tester.tap(find.byKey(const Key('bulk-add')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('bulk-phone-2')), '08021234560'); // declined in the demo
+    await tester.pumpAndSettle();
+    expect(find.text('Pay ₦3,000.00'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('bulk-continue')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirm')));
+    await tester.pumpAndSettle();
+    await typeOnPad(tester, '135790');
+    expect(find.text('2 of 3 numbers topped up'), findsOneWidget);
+    // ₦40 + ₦60 cashback; the declined ₦1,000 came back.
+    expect((await api.wallet()).balance, DemoAvoraApi.welcomeCredit - 200000 + 4000 + 6000);
   });
 }

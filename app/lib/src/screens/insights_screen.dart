@@ -21,6 +21,10 @@ import '../ui/widgets.dart';
   'internet' => ('Internet', Icons.router_rounded, const Color(0xFF0891B2)),
   'education' => ('Exam PINs', Icons.school_rounded, const Color(0xFF4F46E5)),
   'betting' => ('Betting', Icons.sports_soccer_rounded, const Color(0xFFD64545)),
+  'water' => ('Water', Icons.water_drop_outlined, const Color(0xFF0284C7)),
+  'transport' => ('Transport', Icons.directions_car_outlined, const Color(0xFF65A30D)),
+  'government' => ('Government', Icons.account_balance_rounded, const Color(0xFF475569)),
+  'insurance' => ('Insurance', Icons.health_and_safety_outlined, const Color(0xFF9333EA)),
   allSpending => ('All spending', Icons.pie_chart_outline_rounded, Brand.blue),
   _ => ('Other', Icons.more_horiz_rounded, const Color(0xFF64748B)),
 };

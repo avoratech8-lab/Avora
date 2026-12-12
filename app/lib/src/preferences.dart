@@ -9,19 +9,26 @@ import 'credentials.dart';
 /// balance is hidden, and the last Home screen so the app opens instantly
 /// while it refreshes.
 class Preferences extends ChangeNotifier {
-  Preferences._(this._store, this._theme, this._hideBalance, this._home);
+  Preferences._(this._store, this._theme, this._hideBalance, this._home, [this._recent = const []]);
 
   static const _themeKey = 'theme';
   static const _hideKey = 'hide_balance';
   static const _homeKey = 'home_cache';
+  static const _recentKey = 'recent_services';
 
   static Future<Preferences> load(KeyValueStore store) async {
-    final values = await Future.wait([store.read(_themeKey), store.read(_hideKey), store.read(_homeKey)]);
+    final values = await Future.wait([
+      store.read(_themeKey),
+      store.read(_hideKey),
+      store.read(_homeKey),
+      store.read(_recentKey),
+    ]);
     return Preferences._(
       store,
       ThemeMode.values.where((m) => m.name == values[0]).firstOrNull ?? ThemeMode.system,
       values[1] == '1',
       _decodeHome(values[2]),
+      values[3] == null || values[3]!.isEmpty ? const [] : values[3]!.split(','),
     );
   }
 
@@ -31,8 +38,19 @@ class Preferences extends ChangeNotifier {
   ThemeMode _theme;
   bool _hideBalance;
   (Wallet, List<StatementLine>)? _home;
+  List<String> _recent;
 
   ThemeMode get theme => _theme;
+
+  /// The services opened most recently from All services, newest first.
+  List<String> get recentServices => _recent;
+
+  Future<void> usedService(String id) async {
+    _recent = [id, ..._recent.where((r) => r != id)].take(4).toList();
+    notifyListeners();
+    await _store.write(_recentKey, _recent.join(','));
+  }
+
   bool get hideBalance => _hideBalance;
 
   /// What Home showed last time, if anything.
@@ -61,7 +79,9 @@ class Preferences extends ChangeNotifier {
   /// Forgets everything about the account on sign out; the theme stays.
   Future<void> signedOut() async {
     _home = null;
+    _recent = const [];
     await _store.delete(_homeKey);
+    await _store.delete(_recentKey);
   }
 
   static (Wallet, List<StatementLine>)? _decodeHome(String? raw) {
