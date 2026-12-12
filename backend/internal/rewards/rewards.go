@@ -2,7 +2,8 @@
 // rather than points: a daily check-in streak, vouchers that take money off
 // bills, and one-off bonuses for trying Avora's features. Everything is
 // paid from system:rewards, the marketing budget. The amounts are
-// placeholders until marketing sets a budget.
+// defaults until marketing sets them: ops change them, and the monthly
+// budget, with the "rewards" setting (PUT /v1/ops/settings/rewards).
 package rewards
 
 import (
@@ -16,6 +17,7 @@ import (
 
 	"avora/backend/internal/ledger"
 	"avora/backend/internal/notify"
+	"avora/backend/internal/settings"
 )
 
 var (
@@ -23,6 +25,7 @@ var (
 	ErrNotDone     = errors.New("rewards: task not done yet")
 	ErrClaimed     = errors.New("rewards: already claimed")
 	ErrUnknownTask = errors.New("rewards: unknown task")
+	ErrPaused      = errors.New("rewards: paused")
 )
 
 // Lagos is where days start and end.
@@ -37,14 +40,109 @@ type Prize struct {
 	MinSpend int64  `json:"min_spend"` // for the voucher
 }
 
-// CheckinPrizes are days 1 to 7 of the streak; it starts again after day 7.
-var CheckinPrizes = [7]Prize{
-	{Cash: 10_00}, {Cash: 10_00}, {Cash: 20_00}, {Cash: 10_00}, {Cash: 20_00}, {Cash: 30_00},
-	{Voucher: 200_00, Category: "data", MinSpend: 1_000_00},
+// Config is the "rewards" setting.
+type Config struct {
+	// Enabled false pauses check-in prizes and task bonuses; vouchers
+	// already given can still be used.
+	Enabled bool `json:"enabled"`
+	// CheckinPrizes are days 1 to 7 of the streak; it starts again after day 7.
+	CheckinPrizes [7]Prize `json:"checkin_prizes"`
+	// VoucherDays is how long a voucher lasts.
+	VoucherDays int `json:"voucher_days"`
+	// TaskPrizes replaces the prize of a task, by task id.
+	TaskPrizes map[string]Prize `json:"task_prizes"`
+	// MonthlyBudget caps the cash paid from system:rewards in a calendar
+	// month (Lagos), in kobo; 0 means no cap. Once it's reached, cash
+	// prizes stop until the next month and customers are told why.
+	MonthlyBudget int64 `json:"monthly_budget"`
 }
 
-// VoucherDays is how long a voucher lasts.
-const VoucherDays = 14
+// DefaultConfig is what applies until ops set the "rewards" setting.
+func DefaultConfig() Config {
+	prizes := map[string]Prize{}
+	for _, t := range tasks {
+		prizes[t.ID] = t.Prize
+	}
+	return Config{
+		Enabled: true,
+		CheckinPrizes: [7]Prize{
+			{Cash: 10_00}, {Cash: 10_00}, {Cash: 20_00}, {Cash: 10_00}, {Cash: 20_00}, {Cash: 30_00},
+			{Voucher: 200_00, Category: "data", MinSpend: 1_000_00},
+		},
+		VoucherDays:   14,
+		TaskPrizes:    prizes,
+		MonthlyBudget: 0,
+	}
+}
+
+// MaxPrize stops a typo from paying out a fortune: no single prize may be
+// more than ₦10,000 cash or a ₦10,000 voucher.
+const MaxPrize = 10_000_00
+
+func (p Prize) validate(what string) error {
+	switch {
+	case p.Cash < 0 || p.Voucher < 0 || p.MinSpend < 0:
+		return fmt.Errorf("%s: amounts can't be negative", what)
+	case p.Cash > MaxPrize || p.Voucher > MaxPrize:
+		return fmt.Errorf("%s: a prize can be at most %s", what, notify.Naira(MaxPrize))
+	case p.Voucher > 0 && p.MinSpend > 0 && p.MinSpend < p.Voucher:
+		return fmt.Errorf("%s: a voucher's minimum spend must be at least its value", what)
+	case p.Voucher == 0 && (p.Category != "" || p.MinSpend != 0):
+		return fmt.Errorf("%s: category and min_spend are only for vouchers", what)
+	}
+	return nil
+}
+
+func (c *Config) Validate() error {
+	for i, p := range c.CheckinPrizes {
+		if err := p.validate(fmt.Sprintf("check-in day %d", i+1)); err != nil {
+			return err
+		}
+	}
+	if c.VoucherDays < 1 || c.VoucherDays > 90 {
+		return errors.New("voucher_days must be 1 to 90")
+	}
+	if c.MonthlyBudget < 0 {
+		return errors.New("monthly_budget can't be negative")
+	}
+	for id, p := range c.TaskPrizes {
+		if taskByID(id) == nil {
+			return fmt.Errorf("unknown task %q", id)
+		}
+		if err := p.validate("task " + id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func init() {
+	settings.Register("rewards", "Daily check-in prizes, task bonuses, voucher life and the monthly rewards budget.",
+		func() any { c := DefaultConfig(); return &c })
+}
+
+func taskByID(id string) *Task {
+	for i := range tasks {
+		if tasks[i].ID == id {
+			return &tasks[i]
+		}
+	}
+	return nil
+}
+
+// Config is the rewards setting in effect now.
+func (s *Service) Config(ctx context.Context) (Config, error) {
+	c := DefaultConfig()
+	err := settings.Load(ctx, s.db, "rewards", &c)
+	return c, err
+}
+
+func (c Config) prize(t Task) Prize {
+	if p, ok := c.TaskPrizes[t.ID]; ok {
+		return p
+	}
+	return t.Prize
+}
 
 // Task is a one-off bonus for trying something.
 type Task struct {
@@ -85,6 +183,7 @@ type Summary struct {
 	Streak         int       `json:"streak"`           // days in a row, 0 to 7
 	CheckedInToday bool      `json:"checked_in_today"` //
 	CheckinPrizes  [7]Prize  `json:"checkin_prizes"`   //
+	Paused         bool      `json:"paused"`           // prizes are off for now, or this month's budget is spent
 	Vouchers       []Voucher `json:"vouchers"`         // usable now, soonest to expire first
 	Tasks          []Task    `json:"tasks"`            //
 	CashbackMonth  int64     `json:"cashback_month"`   //
@@ -129,8 +228,14 @@ func (s *Service) streak(ctx context.Context, db ledger.DB, wallet int64) (int, 
 
 // Summary is everything the Rewards tab shows.
 func (s *Service) Summary(ctx context.Context, wallet int64) (Summary, error) {
-	out := Summary{CheckinPrizes: CheckinPrizes}
-	var err error
+	cfg, err := s.Config(ctx)
+	if err != nil {
+		return Summary{}, err
+	}
+	out := Summary{CheckinPrizes: cfg.CheckinPrizes}
+	if out.Paused, err = s.paused(ctx, cfg, 0); err != nil {
+		return Summary{}, err
+	}
 	if out.Streak, out.CheckedInToday, err = s.streak(ctx, s.db, wallet); err != nil {
 		return Summary{}, err
 	}
@@ -138,6 +243,7 @@ func (s *Service) Summary(ctx context.Context, wallet int64) (Summary, error) {
 		return Summary{}, err
 	}
 	for _, t := range tasks {
+		t.Prize = cfg.prize(t)
 		if err := s.db.QueryRow(ctx, t.done, wallet).Scan(&t.Done); err != nil {
 			return Summary{}, err
 		}
@@ -193,6 +299,10 @@ func (s *Service) CheckIn(ctx context.Context, wallet int64) (Summary, Prize, er
 		return Summary{}, Prize{}, err
 	}
 	defer tx.Rollback(ctx)
+	cfg, err := s.Config(ctx)
+	if err != nil {
+		return Summary{}, Prize{}, err
+	}
 	// One check-in at a time per wallet.
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('checkin'), $1::int)`, wallet); err != nil {
 		return Summary{}, Prize{}, err
@@ -205,14 +315,19 @@ func (s *Service) CheckIn(ctx context.Context, wallet int64) (Summary, Prize, er
 		return Summary{}, Prize{}, ErrCheckedIn
 	}
 	streak++
+	prize := cfg.CheckinPrizes[streak-1]
+	if paused, err := s.paused(ctx, cfg, prize.Cash); err != nil {
+		return Summary{}, Prize{}, err
+	} else if paused {
+		return Summary{}, Prize{}, ErrPaused
+	}
 	day := s.today()
 	if _, err := tx.Exec(ctx, `insert into reward_checkins (wallet_account_id, day, streak) values ($1, $2, $3)`,
 		wallet, day.Format("2006-01-02"), streak); err != nil {
 		return Summary{}, Prize{}, err
 	}
-	prize := CheckinPrizes[streak-1]
 	key := fmt.Sprintf("checkin:%d:%s", wallet, day.Format("2006-01-02"))
-	if err := s.pay(ctx, tx, wallet, key, "checkin", fmt.Sprintf("Daily check-in, day %d", streak), prize); err != nil {
+	if err := s.pay(ctx, tx, wallet, key, "checkin", fmt.Sprintf("Daily check-in, day %d", streak), prize, cfg); err != nil {
 		return Summary{}, Prize{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -224,21 +339,26 @@ func (s *Service) CheckIn(ctx context.Context, wallet int64) (Summary, Prize, er
 
 // Claim pays a task's bonus once it's done, once.
 func (s *Service) Claim(ctx context.Context, wallet int64, id string) (Summary, Prize, error) {
-	var t *Task
-	for i := range tasks {
-		if tasks[i].ID == id {
-			t = &tasks[i]
-		}
-	}
+	t := taskByID(id)
 	if t == nil {
 		return Summary{}, Prize{}, ErrUnknownTask
 	}
+	cfg, err := s.Config(ctx)
+	if err != nil {
+		return Summary{}, Prize{}, err
+	}
+	prize := cfg.prize(*t)
 	var done bool
 	if err := s.db.QueryRow(ctx, t.done, wallet).Scan(&done); err != nil {
 		return Summary{}, Prize{}, err
 	}
 	if !done {
 		return Summary{}, Prize{}, ErrNotDone
+	}
+	if paused, err := s.paused(ctx, cfg, prize.Cash); err != nil {
+		return Summary{}, Prize{}, err
+	} else if paused {
+		return Summary{}, Prize{}, ErrPaused
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -253,17 +373,27 @@ func (s *Service) Claim(ctx context.Context, wallet int64, id string) (Summary, 
 	if tag.RowsAffected() == 0 {
 		return Summary{}, Prize{}, ErrClaimed
 	}
-	if err := s.pay(ctx, tx, wallet, fmt.Sprintf("task:%d:%s", wallet, id), "task:"+id, t.Title, t.Prize); err != nil {
+	if err := s.pay(ctx, tx, wallet, fmt.Sprintf("task:%d:%s", wallet, id), "task:"+id, t.Title, prize, cfg); err != nil {
 		return Summary{}, Prize{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Summary{}, Prize{}, err
 	}
 	sum, err := s.Summary(ctx, wallet)
-	return sum, t.Prize, err
+	return sum, prize, err
 }
 
-func (s *Service) pay(ctx context.Context, tx pgx.Tx, wallet int64, key, source, what string, p Prize) error {
+// paused says whether prizes are off: switched off, or paying cash more
+// would take the month past the budget.
+func (s *Service) paused(ctx context.Context, cfg Config, cash int64) (bool, error) {
+	if !cfg.Enabled {
+		return true, nil
+	}
+	ok, err := settings.WithinBudget(ctx, s.db, "system:rewards", max(cash, 1), cfg.MonthlyBudget, s.Now())
+	return !ok, err
+}
+
+func (s *Service) pay(ctx context.Context, tx pgx.Tx, wallet int64, key, source, what string, p Prize, cfg Config) error {
 	if p.Cash > 0 {
 		var budget int64
 		if err := tx.QueryRow(ctx, `select id from accounts where code = 'system:rewards'`).Scan(&budget); err != nil {
@@ -285,11 +415,11 @@ func (s *Service) pay(ctx context.Context, tx pgx.Tx, wallet int64, key, source,
 		}
 		if _, err := tx.Exec(ctx, `insert into vouchers (wallet_account_id, category, amount, min_spend, source, expires_at)
 			values ($1, $2, $3, $4, $5, $6)`, wallet, category, p.Voucher, p.MinSpend, source,
-			s.Now().AddDate(0, 0, VoucherDays)); err != nil {
+			s.Now().AddDate(0, 0, cfg.VoucherDays)); err != nil {
 			return err
 		}
 		return notify.Add(ctx, tx, wallet, "reward", fmt.Sprintf("You got a %s voucher", notify.Naira(p.Voucher)),
-			fmt.Sprintf("%s. Use it on %s within %d days.", what, voucherFor(p), VoucherDays), "")
+			fmt.Sprintf("%s. Use it on %s within %d days.", what, voucherFor(p), cfg.VoucherDays), "")
 	}
 	return nil
 }

@@ -616,7 +616,7 @@ class DemoAvoraApi implements AvoraApi {
     KycTier(tier: 3, dailySend: 500000000, maxBalance: 0, needs: 'BVN and NIN'),
   ];
 
-  int _tier(_DemoUser u) => u.bvn && u.nin ? 3 : (u.bvn || u.nin ? 2 : 1);
+  int _tier(_DemoUser u) => u.review != 'clear' ? 1 : (u.bvn && u.nin ? 3 : (u.bvn || u.nin ? 2 : 1));
 
   /// Transfers and bills since midnight count against the tier's daily limit.
   void _checkLimit(_DemoUser u, int amount) {
@@ -689,22 +689,67 @@ class DemoAvoraApi implements AvoraApi {
   @override
   Future<KycStatus> kycStatus() async {
     final u = _me;
-    return KycStatus(tier: _tier(u), bvnVerified: u.bvn, ninVerified: u.nin, tiers: tiers);
+    return KycStatus(
+      tier: _tier(u),
+      bvnVerified: u.bvn,
+      ninVerified: u.nin,
+      tiers: tiers,
+      legalName: u.legalName,
+      address: u.address,
+      addressStatus: u.addressStatus,
+      review: u.review,
+    );
   }
 
+  /// The demo's ID records: any 11-digit number not ending in 0, held by
+  /// the customer's own name, born on whatever date they give first.
   @override
-  Future<KycStatus> verifyKyc({required String kind, required String number}) async {
+  Future<KycStatus> verifyKyc({
+    required String kind,
+    required String number,
+    String dateOfBirth = '',
+    bool consent = true,
+  }) async {
     final u = _me;
     if (kind != 'bvn' && kind != 'nin') throw ApiException('invalid_request', 'Choose BVN or NIN.', status: 400);
     if (!RegExp(r'^\d{11}$').hasMatch(number)) {
       throw ApiException('invalid_request', '${kind.toUpperCase()} must be 11 digits.', status: 400);
     }
-    if (number.endsWith('0')) {
+    if (!consent) {
+      throw ApiException('invalid_request', 'You need to agree to the check first.', status: 400);
+    }
+    if (number.endsWith('0') || (u.dob.isNotEmpty && dateOfBirth.isNotEmpty && dateOfBirth != u.dob)) {
       throw ApiException(
         'kyc_mismatch',
-        "Those details don't match the records. Check the number and try again.",
+        "Those details don't match the records. Check the number and your date of birth, and try again.",
         status: 422,
       );
+    }
+    if (u.review != 'clear') {
+      throw ApiException('kyc_review', "We're checking your details. We'll let you know once we're done.", status: 409);
+    }
+    // Like the server's sandbox: a first ID ending in 7 matches a watch
+    // list, so the account waits for compliance instead of moving up.
+    if (u.legalName.isEmpty && number.endsWith('7')) {
+      u.legalName = 'Watch Listed';
+      u.review = 'review';
+      if (kind == 'bvn') {
+        u.bvn = true;
+      } else {
+        u.nin = true;
+      }
+      _notify(
+        u,
+        'account',
+        "We're checking your details",
+        'Thanks for verifying. Our team needs to take a closer look before we raise your limits.',
+      );
+      return kycStatus();
+    }
+    if (u.legalName.isEmpty) {
+      u.legalName = u.name.isEmpty ? 'Demo Customer' : u.name;
+      u.name = u.legalName;
+      if (dateOfBirth.isNotEmpty) u.dob = dateOfBirth;
     }
     final before = _tier(u);
     if (kind == 'bvn') {
@@ -722,6 +767,25 @@ class DemoAvoraApi implements AvoraApi {
         'You can now send up to ${formatNaira(tiers[after - 1].dailySend)} a day.',
       );
     }
+    return kycStatus();
+  }
+
+  @override
+  Future<KycStatus> submitAddress(String address) async {
+    final u = _me;
+    final a = address.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).join(' ');
+    if (a.length < 10 || a.length > 200) {
+      throw ApiException(
+        'invalid_request',
+        'Enter your full address: house number, street, town and state.',
+        status: 400,
+      );
+    }
+    if (!u.bvn && !u.nin) {
+      throw ApiException('kyc_not_ready', 'Verify your BVN or NIN first.', status: 409);
+    }
+    u.address = a;
+    u.addressStatus = 'pending';
     return kycStatus();
   }
 
@@ -811,6 +875,13 @@ class DemoAvoraApi implements AvoraApi {
         throw ApiException('tag_taken', 'That tag is taken. Try another.', status: 409);
       }
       u.tag = t;
+    }
+    if (n.isNotEmpty && u.legalName.isNotEmpty && n != u.name) {
+      throw ApiException(
+        'name_locked',
+        "Your name comes from your verified BVN or NIN, so it can't be changed here.",
+        status: 409,
+      );
     }
     if (n.isNotEmpty) u.name = n;
     return profile();
@@ -2301,6 +2372,11 @@ class _DemoUser {
   int balance = 0;
   bool bvn = false;
   bool nin = false;
+  String legalName = '';
+  String dob = '';
+  String address = '';
+  String addressStatus = 'none';
+  String review = 'clear';
   final devices = <Device>[];
   String phone = '';
   String name = '';

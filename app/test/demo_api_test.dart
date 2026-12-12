@@ -93,6 +93,34 @@ void main() {
     );
   });
 
+  test('KYC checks consent, birthday and the watch list, and locks the name', () async {
+    await expectLater(
+      api.verifyKyc(kind: 'bvn', number: '22212345671', dateOfBirth: '1994-03-14', consent: false),
+      throwsA(isA<ApiException>().having((e) => e.code, 'code', 'invalid_request')),
+    );
+    final s = await api.verifyKyc(kind: 'bvn', number: '22212345671', dateOfBirth: '1994-03-14');
+    expect(s.legalName, isNotEmpty);
+    await expectLater(
+      api.verifyKyc(kind: 'nin', number: '12345678901', dateOfBirth: '1994-03-15'),
+      throwsA(isA<ApiException>().having((e) => e.code, 'code', 'kyc_mismatch')),
+    );
+    await expectLater(
+      api.updateProfile(name: 'Someone Else'),
+      throwsA(isA<ApiException>().having((e) => e.code, 'code', 'name_locked')),
+    );
+    expect((await api.submitAddress('12 Allen Avenue, Ikeja, Lagos')).addressStatus, 'pending');
+  });
+
+  test('a watch-list match waits for review instead of raising the tier', () async {
+    final s = await api.verifyKyc(kind: 'bvn', number: '22212345677', dateOfBirth: '1994-03-14');
+    expect(s.tier, 1);
+    expect(s.inReview, isTrue);
+    await expectLater(
+      api.verifyKyc(kind: 'nin', number: '12345678901'),
+      throwsA(isA<ApiException>().having((e) => e.code, 'code', 'kyc_review')),
+    );
+  });
+
   test('KYC raises the tier and the daily limit, and says so', () async {
     expect((await api.kycStatus()).tier, 1);
     await expectLater(

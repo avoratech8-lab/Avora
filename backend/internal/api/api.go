@@ -42,6 +42,7 @@ import (
 	"avora/backend/internal/rewards"
 	"avora/backend/internal/savings"
 	"avora/backend/internal/schedules"
+	"avora/backend/internal/settings"
 	"avora/backend/internal/splits"
 	"avora/backend/internal/support"
 	"avora/backend/internal/transfers"
@@ -73,11 +74,22 @@ type Server struct {
 	OpsKey        string
 	Log           *slog.Logger
 	Now           func() time.Time
+	// RateLimit is how many requests one client IP may make a minute to the
+	// routes that don't need a session (sign-in codes, the help centre). 0
+	// means the default, 30.
+	RateLimit int
+	// TrustProxy reads the client IP from X-Forwarded-For, for when the
+	// server sits behind a load balancer that sets it.
+	TrustProxy bool
+	limiter    *limiter
 }
 
 type ctxKey struct{}
 
 func (s *Server) Handler() http.Handler {
+	if s.limiter == nil {
+		s.limiter = newLimiter(s.RateLimit)
+	}
 	if s.Now == nil {
 		s.Now = time.Now
 	}
@@ -86,8 +98,8 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	mux.HandleFunc("POST /v1/auth/otp", s.startOTP)
-	mux.HandleFunc("POST /v1/auth/verify", s.verifyOTP)
+	mux.HandleFunc("POST /v1/auth/otp", s.limited(s.startOTP))
+	mux.HandleFunc("POST /v1/auth/verify", s.limited(s.verifyOTP))
 	mux.HandleFunc("POST /v1/auth/logout", s.signedIn(s.logout))
 
 	mux.HandleFunc("GET /v1/me/wallet", s.signedIn(s.myWallet))
@@ -105,6 +117,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/me/devices/{id}", s.signedIn(s.removeDevice))
 	mux.HandleFunc("GET /v1/me/kyc", s.signedIn(s.kycStatus))
 	mux.HandleFunc("POST /v1/me/kyc", s.signedIn(s.verifyKYC))
+	mux.HandleFunc("POST /v1/me/kyc/address", s.signedIn(s.submitAddress))
 	mux.HandleFunc("GET /v1/me/notifications", s.signedIn(s.listNotifications))
 	mux.HandleFunc("POST /v1/me/notifications/read", s.signedIn(s.readNotifications))
 	mux.HandleFunc("GET /v1/me/profile", s.signedIn(s.getProfile))
@@ -154,7 +167,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/p2p/{id}", s.signedIn(s.getP2P))
 	mux.HandleFunc("GET /v1/me/referrals", s.signedIn(s.referralSummary))
 	mux.HandleFunc("POST /v1/me/referrals", s.signedIn(s.joinReferral))
-	mux.HandleFunc("GET /v1/help/articles", s.helpArticles)
+	mux.HandleFunc("GET /v1/help/articles", s.limited(s.helpArticles))
 	mux.HandleFunc("GET /v1/support/messages", s.signedIn(s.supportMessages))
 	mux.HandleFunc("POST /v1/support/messages", s.signedIn(s.sendSupportMessage))
 	mux.HandleFunc("POST /v1/name-enquiry", s.signedIn(s.nameEnquiry))
@@ -178,7 +191,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/ops/savings/daily-profit", s.opsOnly(s.shareDailyProfit))
 	mux.HandleFunc("POST /v1/ops/support/{user_id}/reply", s.opsOnly(s.supportReply))
 	mux.HandleFunc("POST /v1/ops/disputes/{id}/close", s.opsOnly(s.closeDispute))
-	return mux
+	mux.HandleFunc("GET /v1/ops/settings", s.opsOnly(s.listSettings))
+	mux.HandleFunc("GET /v1/ops/settings/{key}", s.opsOnly(s.getSetting))
+	mux.HandleFunc("PUT /v1/ops/settings/{key}", s.opsOnly(s.putSetting))
+	mux.HandleFunc("GET /v1/ops/settings/{key}/history", s.opsOnly(s.settingHistory))
+	mux.HandleFunc("GET /v1/ops/kyc/reviews", s.opsOnly(s.kycReviews))
+	mux.HandleFunc("POST /v1/ops/kyc/{user_id}/review", s.opsOnly(s.kycDecide))
+	mux.HandleFunc("POST /v1/ops/kyc/{user_id}/address", s.opsOnly(s.kycAddress))
+	return s.secure(mux)
 }
 
 func (s *Server) signedIn(next http.HandlerFunc) http.HandlerFunc {
@@ -204,7 +224,7 @@ func (s *Server) opsOnly(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "Ops key required.")
 			return
 		}
-		next(w, r)
+		s.audited(next)(w, r)
 	}
 }
 
@@ -513,23 +533,6 @@ func (s *Server) kycStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
-func (s *Server) verifyKYC(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Type   string `json:"type"`
-		Number string `json:"number"`
-	}
-	if !readJSON(w, r, &body) {
-		return
-	}
-	p := principal(r)
-	st, err := s.KYC.Verify(r.Context(), p.UserID, p.WalletID, body.Type, body.Number)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, st)
-}
-
 func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request) {
 	ns, unread, err := notify.List(r.Context(), s.DB, principal(r).WalletID, 50)
 	if err != nil {
@@ -696,7 +699,12 @@ func (s *Server) readNotifications(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listBillers(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"billers": s.Bills.Billers()})
+	billers, err := s.Bills.BillersNow(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"billers": billers})
 }
 
 func (s *Server) validateBill(w http.ResponseWriter, r *http.Request) {
@@ -1160,7 +1168,31 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, ledger.ErrInsufficientFunds):
 		writeError(w, http.StatusUnprocessableEntity, "insufficient_funds", "Your balance is too low for this payment, including any fee.")
 	case errors.Is(err, kyc.ErrMismatch):
-		writeError(w, http.StatusUnprocessableEntity, "kyc_mismatch", "Those details don't match the records. Check the number and try again.")
+		writeError(w, http.StatusUnprocessableEntity, "kyc_mismatch",
+			"Those details don't match the records. Check the number and your date of birth, and try again.")
+	case errors.Is(err, kyc.ErrDuplicate):
+		writeError(w, http.StatusConflict, "kyc_duplicate",
+			"That ID is already linked to another Avora account. If that's not you, contact support from the Help centre.")
+	case errors.Is(err, kyc.ErrTooManyTries):
+		writeError(w, http.StatusTooManyRequests, "kyc_too_many",
+			"Too many tries today. For your safety, try again tomorrow or chat with us in the Help centre.")
+	case errors.Is(err, kyc.ErrInReview):
+		writeError(w, http.StatusConflict, "kyc_review", "We're checking your details. We'll let you know once we're done.")
+	case errors.Is(err, kyc.ErrNotReady):
+		writeError(w, http.StatusConflict, "kyc_not_ready", friendly(err))
+	case errors.Is(err, p2p.ErrRecipientFull):
+		writeError(w, http.StatusUnprocessableEntity, "recipient_limit",
+			"They can't receive this much yet: their account has reached its balance limit. Try a smaller amount.")
+	case errors.Is(err, inbound.ErrOverBalance):
+		writeError(w, http.StatusUnprocessableEntity, "over_balance_limit", "The receiving account can't hold this amount. Return it to the sender.")
+	case errors.Is(err, p2p.ErrNameLocked):
+		writeError(w, http.StatusConflict, "name_locked", "Your name comes from your verified BVN or NIN, so it can't be changed here.")
+	case errors.Is(err, settings.ErrUnknown):
+		writeError(w, http.StatusNotFound, "not_found", "No such setting.")
+	case errors.Is(err, settings.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "invalid_request", friendly(err))
+	case errors.Is(err, rewards.ErrPaused):
+		writeError(w, http.StatusConflict, "rewards_paused", "Rewards are paused for now. Check back next month.")
 	case errors.Is(err, p2p.ErrNotFound):
 		writeError(w, http.StatusNotFound, "person_not_found", "No Avora customer has that tag or phone number.")
 	case errors.Is(err, p2p.ErrSelf):

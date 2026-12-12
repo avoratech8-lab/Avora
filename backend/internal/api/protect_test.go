@@ -147,7 +147,7 @@ func TestReportAProblem(t *testing.T) {
 	if code, _ := ada.call("POST", "/v1/ops/disputes/"+id+"/close", answer, nil); code != http.StatusUnauthorized {
 		t.Errorf("close without ops key: %d", code)
 	}
-	ops := map[string]string{"X-Ops-Key": opsKey}
+	ops := map[string]string{"X-Ops-Key": opsKey, "X-Ops-Agent": "test-agent"}
 	if code, d := ada.call("POST", "/v1/ops/disputes/"+id+"/close", answer, ops); code != http.StatusOK || d["status"] != "resolved" {
 		t.Fatalf("close: %d %v", code, d)
 	}

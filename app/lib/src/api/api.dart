@@ -75,7 +75,17 @@ abstract class AvoraApi {
   Future<KycStatus> kycStatus();
 
   /// Verifies a BVN or NIN ([kind] is 'bvn' or 'nin') to raise the tier.
-  Future<KycStatus> verifyKyc({required String kind, required String number});
+  /// [dateOfBirth] (YYYY-MM-DD) must match the record, and [consent] says
+  /// the customer agreed to the check.
+  Future<KycStatus> verifyKyc({
+    required String kind,
+    required String number,
+    String dateOfBirth = '',
+    bool consent = true,
+  });
+
+  /// Sends a home address to be checked, for tiers that need one.
+  Future<KycStatus> submitAddress(String address);
 
   /// The latest notifications and how many are unread.
   Future<(List<AppNotification>, int)> notifications();

@@ -244,6 +244,10 @@ func (s *Service) hold(ctx context.Context, req PayRequest, b Biller, plan Plan,
 	if err != nil {
 		return Payment{}, false, err
 	}
+	cashback, err := s.cashbackFor(ctx, b, req.Amount)
+	if err != nil {
+		return Payment{}, false, err
+	}
 	var id string
 	err = tx.QueryRow(ctx, `
 		insert into bill_payments (idempotency_key, wallet_account_id, biller_id, biller_name, category,
@@ -253,7 +257,7 @@ func (s *Service) hold(ctx context.Context, req PayRequest, b Biller, plan Plan,
 		on conflict (idempotency_key) do nothing
 		returning id`,
 		req.IdempotencyKey, req.WalletAccountID, b.ID, b.Name, b.Category, plan.Code, plan.Name,
-		req.Customer, name, req.Amount, now, b.Cashback(req.Amount), req.VoucherID, off).Scan(&id)
+		req.Customer, name, req.Amount, now, cashback, req.VoucherID, off).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A concurrent request with the same key won the race.
 		tx.Rollback(ctx)
@@ -339,6 +343,15 @@ func (s *Service) finalize(ctx context.Context, id string, to Status, res PayRes
 		return Payment{}, err
 	}
 	cashback := p.Cashback
+	if to == Success && cashback > 0 {
+		ok, err := s.withinCashbackBudget(ctx, tx, cashback)
+		if err != nil {
+			return Payment{}, err
+		}
+		if !ok {
+			cashback = 0
+		}
+	}
 	if to == Success && cashback > 0 {
 		if err := s.payCashback(ctx, tx, p, what); err != nil {
 			return Payment{}, err

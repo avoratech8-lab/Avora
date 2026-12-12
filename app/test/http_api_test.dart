@@ -242,7 +242,12 @@ void main() {
     expect(requests.last.headers['X-Device-Name'], 'Tecno Spark 20');
 
     final k = await api.verifyKyc(kind: 'bvn', number: '22212345671');
-    expect(jsonDecode(requests.last.body), {'type': 'bvn', 'number': '22212345671'});
+    expect(jsonDecode(requests.last.body), {
+      'type': 'bvn',
+      'number': '22212345671',
+      'date_of_birth': '',
+      'consent': true,
+    });
     expect(k.limits.dailySend, 20000000);
 
     final (items, unread) = await api.notifications();
