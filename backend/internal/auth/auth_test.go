@@ -3,8 +3,10 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -238,5 +240,31 @@ func TestWrongPINOnSignInFromNewDevice(t *testing.T) {
 	e.signIn(t, "08031234567", "phone-a", "482915")
 	if _, err := e.signIn(t, "08031234567", "phone-b", "999999"); !errors.Is(err, ErrWrongPIN) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// Many wrong PINs fired at once still get only PINMaxAttempts guesses.
+func TestPINLockoutHoldsUnderConcurrentGuesses(t *testing.T) {
+	e := setup(t)
+	s, _ := e.signIn(t, "08031234567", "phone-a", "482915")
+	var wrong, locked atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			switch err := e.svc.CheckPIN(e.ctx, s.UserID, fmt.Sprintf("9%05d", i)); {
+			case errors.Is(err, ErrWrongPIN):
+				wrong.Add(1)
+			case errors.Is(err, ErrLocked):
+				locked.Add(1)
+			default:
+				t.Errorf("guess %d: %v", i, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if wrong.Load() != int32(e.svc.cfg.PINMaxAttempts) || locked.Load() != 20-int32(e.svc.cfg.PINMaxAttempts) {
+		t.Errorf("wrong = %d, locked = %d", wrong.Load(), locked.Load())
 	}
 }
