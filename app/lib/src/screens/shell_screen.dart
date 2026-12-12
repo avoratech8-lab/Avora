@@ -61,12 +61,6 @@ class ShellScreenState extends State<ShellScreen> {
     });
   }
 
-  @override
-  void dispose() {
-    _taps?.cancel();
-    super.dispose();
-  }
-
   Future<void> refresh() async {
     final scope = AppScope.of(context);
     final api = scope.api;
@@ -137,6 +131,7 @@ class ShellScreenState extends State<ShellScreen> {
 
   @override
   void dispose() {
+    _taps?.cancel();
     _changes.dispose();
     super.dispose();
   }
