@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../app.dart';
+import '../dates.dart';
 import '../screens/protect_screens.dart';
+import 'receipt_share.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -18,7 +19,9 @@ class ReceiptView extends StatelessWidget {
     required this.explanation,
     required this.amount,
     required this.rows,
-    required this.shareText,
+    required this.heading,
+    required this.when,
+    this.selfLabel,
     this.highlight,
     this.note,
     this.problemRef,
@@ -30,7 +33,15 @@ class ReceiptView extends StatelessWidget {
   final String explanation;
   final String amount;
   final List<(String, String)> rows;
-  final String shareText;
+
+  /// What the payment was, for the shared receipt: "Transfer to ADA OBI".
+  final String heading;
+
+  /// When it happened; the shared receipt prints it in full, with the year and seconds.
+  final DateTime when;
+
+  /// The customer's own row on the shared receipt, such as "Sender"; null leaves it out.
+  final String? selfLabel;
   final (String, String)? highlight; // e.g. an electricity token, shown big with copy
   final String? note;
 
@@ -135,7 +146,24 @@ class ReceiptView extends StatelessWidget {
                 Expanded(
                   child: OutlinedButton.icon(
                     key: const Key('share'),
-                    onPressed: () => SharePlus.instance.share(ShareParams(text: shareText, subject: 'Avora receipt')),
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ReceiptShareScreen(
+                          data: ReceiptDocumentData(
+                            heading: heading,
+                            status: title,
+                            amount: amount,
+                            rows: [
+                              ?highlight,
+                              for (final (l, v) in rows) l == 'Date' ? (l, formatWhenFull(when)) : (l, v),
+                            ],
+                            reference: problemRef ?? '',
+                            selfLabel: selfLabel,
+                          ),
+                          text: receiptText(heading, amount, title, [?highlight, ...rows]),
+                        ),
+                      ),
+                    ),
                     icon: const Icon(Icons.ios_share_rounded),
                     label: const Text('Share receipt'),
                   ),

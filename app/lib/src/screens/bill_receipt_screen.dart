@@ -100,10 +100,9 @@ class _BillReceiptScreenState extends State<BillReceiptScreen> {
       amount: formatNaira(p.amount),
       rows: rows,
       highlight: highlight,
-      shareText: receiptText('${p.billerName} ${p.planName}'.trim(), formatNaira(p.amount), title, [
-        ?highlight,
-        ...rows,
-      ]),
+      heading: '${p.billerName} ${p.planName}'.trim(),
+      when: p.createdAt,
+      selfLabel: 'Paid by',
       problemRef: p.id,
       problemWhat: '${formatNaira(p.amount)} for ${'${p.billerName} ${p.planName}'.trim()}',
     );
