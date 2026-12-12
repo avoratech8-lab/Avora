@@ -12,5 +12,12 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    // Avora's own iPhone code: tap to pay (Core NFC) and saving receipts.
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "AvoraNfcPlugin") {
+      AvoraNfcPlugin.register(with: registrar)
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "AvoraFilesPlugin") {
+      AvoraFilesPlugin.register(with: registrar)
+    }
   }
 }

@@ -9,7 +9,7 @@
 
 A Nigerian money app built on one promise: your money never gets lost. Transfers that don't go through are refunded automatically, and every fee is shown before you pay.
 
-This repository holds the backend (`backend/`, Go) and the Android app (`app/`, Flutter).
+This repository holds the backend (`backend/`, Go) and the app for Android and iPhone (`app/`, Flutter: one codebase, so every screen and feature is on both).
 
 ## What works today
 
@@ -76,7 +76,9 @@ This repository holds the backend (`backend/`, Go) and the Android app (`app/`, 
 - A support desk for agents (they reply to chats and problem reports through the ops API for now), and the other features shown as "coming soon" (terms and privacy).
 - Statements as a stamped PDF from the partner bank, for embassies and lenders that won't take a spreadsheet.
 - A release build of the app (signing key, icon, Play Store listing).
-- Tap to pay on iPhone: reading stickers needs Core NFC and the iOS app; tapping an iPhone to receive needs Apple's NFC card emulation entitlement, which Apple grants only in some countries.
+- Tapping an iPhone to receive (it answering a payer's phone like a sticker) needs Apple's NFC card emulation entitlement, which Apple grants only to some apps in some countries. iPhones tap to pay and write stickers; to be paid they show their QR code.
+- A signed iPhone build and App Store listing: an Apple developer account (team, bundle id `com.avora.avora` with the NFC Tag Reading capability) and TestFlight. CI builds it unsigned.
+- On iPhone, a sticker only opens Avora from the lock screen if it holds a universal link (an `https://` address on a domain Avora owns); `avora:pay` stickers are read from inside the app.
 - Contactless card payments at shop terminals (tapping the phone like a bank card) need a card issuer and a Verve or Mastercard token service, the same partner as physical cards.
 
 ## The app
@@ -112,7 +114,7 @@ The Flutter app covers:
 - **Notifications:** a bell with an unread count and an inbox that opens the matching receipt.
 - **Receive and request by QR:** Add money shows a QR code with your account. Request money adds an amount and a note, and shares a message that people on other banks can follow too.
 - **Scan to pay:** scan an Avora QR code (or any QR holding an account number) from Home and the bank, account, name, amount and note are filled in for you.
-- **Tap to pay (NFC, Android):** hold the phone to an Avora sticker or to a friend's phone and the payment opens filled in: to their @tag (free and instant) when the code has one, otherwise a bank transfer. The payer still sees the checked name and approves with their PIN, as with a QR code. **Tap to receive** (from Add money or Request money) makes the phone answer like a sticker, with the amount and note, only while that screen is open and the phone unlocked. **Tap-to-pay sticker** (Home → More) writes your pay code onto a blank NTAG213/215/216 sticker for a shop counter, locked by default so nobody can swap in their own account. A sticker tapped with Avora closed opens the app at the payment, and phones without Avora are sent to the Play Store. Phones without NFC are offered the QR code instead.
+- **Tap to pay (NFC, Android and iPhone):** hold the phone to an Avora sticker or to a friend's phone and the payment opens filled in: to their @tag (free and instant) when the code has one, otherwise a bank transfer. The payer still sees the checked name and approves with their PIN, as with a QR code. **Tap to receive** (from Add money or Request money) makes the phone answer like a sticker, with the amount and note, only while that screen is open and the phone unlocked. **Tap-to-pay sticker** (Home → More) writes your pay code onto a blank NTAG213/215/216 sticker for a shop counter, locked by default so nobody can swap in their own account. A sticker tapped with Avora closed opens the app at the payment, and phones without Avora are sent to the Play Store. Phones without NFC are offered the QR code instead. On iPhone (7 or later) tap to pay and writing stickers use Core NFC, with iOS's scan sheet over the screen (hold the top of the iPhone to the sticker); an iPhone reads Android phones sharing by tap, but can't share by tap itself, so Tap to receive shows the QR code. Scanning an Avora QR code with the iPhone's Camera app opens the payment in Avora. Receipts saved on iPhone go to Photos (images) or Files → On My iPhone → Avora (PDFs).
 - **Invite friends:** your code, how many friends joined and verified, what you've earned, and a place to add the code you were invited with.
 - **Help centre and chat:** searchable answers by topic and a chat where the assistant answers straight away and hands over to an agent.
 - **Me:** account details, tier, security and help.
@@ -124,13 +126,14 @@ It runs in two modes:
 - **Demo mode** (the default). No server needed and no real money. The sign-in code is `000000`, you start with ₦50,000 of demo money, and account numbers follow the sandbox table above.
 - **Connected.** Build with `--dart-define=AVORA_API_URL=https://your-server` to talk to the backend.
 
-Every pull request builds a demo APK. Open the **app** check on the pull request, then **Summary**, and download `avora-demo-apk` to install it on an Android phone.
+Every pull request builds a demo APK. Open the **app** check on the pull request, then **Summary**, and download `avora-demo-apk` to install it on an Android phone. The **ios** check builds the iPhone app: `avora-ios-simulator` runs in the iOS Simulator on a Mac (unzip it and drag `Runner.app` onto the simulator). For a real iPhone, open `app/ios/Runner.xcworkspace` in Xcode, choose your team under Signing & Capabilities, and run.
 
 ```sh
 cd app
 flutter test
 flutter run                                              # demo mode
 flutter run --dart-define=AVORA_API_URL=http://10.0.2.2:8080   # Android emulator to a local backend
+flutter run -d ios --dart-define=AVORA_API_URL=http://localhost:8080   # iOS Simulator to a local backend (needs a Mac with Xcode)
 ```
 
 ## Run the backend

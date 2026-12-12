@@ -4,10 +4,10 @@ import 'package:flutter/services.dart';
 
 /// Whether this phone can tap to pay.
 enum NfcStatus {
-  /// No NFC chip, or a platform we haven't built it for yet (iPhone).
+  /// No NFC chip (an iPad, a very old phone).
   unsupported,
 
-  /// The chip is there but switched off in settings.
+  /// The chip is there but switched off in settings (Android only).
   off,
   ready,
 }
@@ -22,19 +22,30 @@ class NfcException implements Exception {
   String toString() => message;
 }
 
+/// The customer closed the iPhone's scan sheet before a sticker was written.
+class NfcCancelled extends NfcException {
+  const NfcCancelled() : super('');
+}
+
 /// Tap to pay over NFC. Every tap carries an Avora pay code (the same text
 /// as the QR code), so a tap only ever fills in who to pay: the payer still
 /// sees the checked name and approves with their PIN.
 ///
 /// - [read]: hold the phone to an Avora sticker or to a phone sharing its code.
 /// - [write]: put your pay code on a blank NFC sticker, for a shop counter.
-/// - [share]: let a payer's phone read your code from yours (Android only).
-/// - [launches]: a sticker tapped while Avora was in the background or closed.
+/// - [share]: let a payer's phone read your code from yours (Android only:
+///   iPhones need an Apple entitlement for card emulation).
+/// - [launches]: a sticker tapped while Avora was in the background or closed,
+///   or on iPhone an `avora:pay` link opened from the Camera app.
+///
+/// On iPhone, [read] and [write] show iOS's own scan sheet, which the
+/// customer can close: then [read] returns null and [write] throws
+/// [NfcCancelled]. A sheet also closes by itself after a minute.
 abstract class Nfc {
   Future<NfcStatus> status();
 
   /// Waits for one tap and returns what the tag or phone held, or null if
-  /// [cancel] was called first.
+  /// [cancel] was called first or the iPhone scan sheet was closed.
   Future<String?> read();
 
   /// Waits for a sticker and writes [text] to it. With [lock], the sticker
@@ -59,8 +70,9 @@ abstract class Nfc {
   Future<void> openSettings();
 }
 
-/// The real chip, through `MainActivity.kt` on Android. Anywhere the channel
-/// isn't there (tests, iPhone for now) it reports [NfcStatus.unsupported].
+/// The real chip, through `MainActivity.kt` on Android and
+/// `AvoraNfcPlugin.swift` (Core NFC) on iPhone. Anywhere the channel isn't
+/// there (tests) it reports [NfcStatus.unsupported].
 class PlatformNfc implements Nfc {
   PlatformNfc() {
     _channel.setMethodCallHandler((call) async {
@@ -97,6 +109,7 @@ class PlatformNfc implements Nfc {
     try {
       await _channel.invokeMethod<void>('write', {'text': text, 'lock': lock});
     } on PlatformException catch (e) {
+      if (e.code == 'cancelled') throw const NfcCancelled();
       throw NfcException(e.message ?? "We couldn't write to that sticker. Hold it still and try again.");
     } on MissingPluginException {
       throw const NfcException("This phone can't write NFC stickers.");
@@ -146,6 +159,15 @@ class FakeNfc implements Nfc {
   ({String text, bool lock})? _pending;
 
   bool get waiting => _reading != null || _writing != null;
+
+  /// The customer closes the iPhone's scan sheet, or it times out.
+  void closeSheet() {
+    _reading?.complete(null);
+    _reading = null;
+    _writing?.completeError(const NfcCancelled());
+    _writing = null;
+    _pending = null;
+  }
 
   /// A tag or phone holding [text] touches this one.
   void tap(String text) {

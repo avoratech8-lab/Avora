@@ -448,6 +448,7 @@ abstract interface class FileSaver {
 }
 
 /// Android: images go to Pictures/Avora so they show in the gallery, other files to Downloads.
+/// iPhone: images go to Photos, other files to Files (On My iPhone > Avora).
 class DeviceFileSaver implements FileSaver {
   const DeviceFileSaver();
 
