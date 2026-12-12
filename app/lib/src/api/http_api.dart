@@ -241,8 +241,22 @@ class HttpAvoraApi implements AvoraApi {
   Future<KycStatus> kycStatus() async => KycStatus.fromJson(await _call('GET', '/v1/me/kyc'));
 
   @override
-  Future<KycStatus> verifyKyc({required String kind, required String number}) async =>
-      KycStatus.fromJson(await _call('POST', '/v1/me/kyc', body: {'type': kind, 'number': number}));
+  Future<KycStatus> verifyKyc({
+    required String kind,
+    required String number,
+    String dateOfBirth = '',
+    bool consent = true,
+  }) async => KycStatus.fromJson(
+    await _call(
+      'POST',
+      '/v1/me/kyc',
+      body: {'type': kind, 'number': number, 'date_of_birth': dateOfBirth, 'consent': consent},
+    ),
+  );
+
+  @override
+  Future<KycStatus> submitAddress(String address) async =>
+      KycStatus.fromJson(await _call('POST', '/v1/me/kyc/address', body: {'address': address}));
 
   @override
   Future<(List<AppNotification>, int)> notifications() async {
