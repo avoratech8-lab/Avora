@@ -344,6 +344,22 @@ void main() {
     await tester.pump();
     await tester.tap(find.byKey(const Key('id-submit')));
     await tester.pumpAndSettle();
+    // NIBSS's approval step: pick where the code goes, then type it.
+    expect(find.text('0803***5671'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('bvn-contact-email')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('bvn-send')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('We sent it to d*****@example.com'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('bvn-code')), '111111');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('bvn-verify')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('That code is wrong'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('bvn-code')), DemoAvoraApi.bvnCode);
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('bvn-verify')));
+    await tester.pumpAndSettle();
     expect(find.text('Tier 2'), findsOneWidget);
     expect(find.text('₦200,000.00'), findsOneWidget);
     expect(find.byKey(const Key('legal-name')), findsOneWidget);

@@ -207,6 +207,14 @@ void main() {
               {'tier': 2, 'daily_send': 20000000, 'max_balance': 50000000, 'needs': 'BVN or NIN'},
             ],
           }),
+          'POST /v1/me/kyc/bvn/consent' || 'POST /v1/me/kyc/bvn/consent/9/send' => json({
+            'consent_id': 9,
+            'contacts': [
+              {'mode': 'sms', 'to': '0803***5671'},
+            ],
+            'sent_to': r.url.path.endsWith('/send') ? '0803***5671' : '',
+            'expires_at': '2026-10-23T09:10:00Z',
+          }),
           'GET /v1/me/notifications' => json({
             'notifications': [
               {
@@ -249,6 +257,21 @@ void main() {
       'consent': true,
     });
     expect(k.limits.dailySend, 20000000);
+
+    final a = await api.startBvnConsent(number: '22212345671', dateOfBirth: '1994-03-14');
+    expect(jsonDecode(requests.last.body), {'number': '22212345671', 'date_of_birth': '1994-03-14', 'consent': true});
+    expect(a.contacts.single.to, '0803***5671');
+    expect((await api.sendBvnCode(a.id, 'sms')).sentTo, '0803***5671');
+    expect(jsonDecode(requests.last.body), {'mode': 'sms'});
+    await api.verifyKyc(kind: 'bvn', number: '22212345671', dateOfBirth: '1994-03-14', consentId: 9, code: '123456');
+    expect(jsonDecode(requests.last.body), {
+      'type': 'bvn',
+      'number': '22212345671',
+      'date_of_birth': '1994-03-14',
+      'consent': true,
+      'consent_id': 9,
+      'code': '123456',
+    });
 
     final (items, unread) = await api.notifications();
     expect(items.single.read, isFalse);

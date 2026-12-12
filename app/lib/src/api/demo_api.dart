@@ -20,7 +20,8 @@ import 'models.dart';
 /// * bills: meter or smartcard numbers ending in 8 are not found, and a
 ///   phone, meter or smartcard ending in 0 fails and is refunded;
 /// * KYC: any 11-digit BVN or NIN is accepted except ones ending in 0, and
-///   the tiers' daily limits apply as on the server.
+///   the tiers' daily limits apply as on the server. A BVN needs the
+///   approval code [bvnCode] first, unless [bvnNeedsCode] is turned off.
 class DemoAvoraApi implements AvoraApi {
   DemoAvoraApi({required this.credentials, DateTime Function()? clock, this.pendingFor = const Duration(seconds: 6)})
     : _now = clock ?? DateTime.now {
@@ -42,6 +43,14 @@ class DemoAvoraApi implements AvoraApi {
   ];
 
   static const code = '000000';
+
+  /// The BVN approval code the demo's "NIBSS" always sends.
+  static const bvnCode = '123456';
+
+  /// Whether a BVN goes through the approval code step, as it does on the
+  /// server.
+  bool bvnNeedsCode = true;
+  final _bvnConsents = <int, _DemoBvnConsent>{};
   static const welcomeCredit = 5000000;
   static const freeTransfers = 5;
   static const feeAfterFree = 1000;
@@ -698,7 +707,67 @@ class DemoAvoraApi implements AvoraApi {
       address: u.address,
       addressStatus: u.addressStatus,
       review: u.review,
+      bvnNeedsCode: bvnNeedsCode,
     );
+  }
+
+  @override
+  Future<BvnConsent> startBvnConsent({required String number, required String dateOfBirth, bool consent = true}) async {
+    final u = _me;
+    if (!RegExp(r'^\d{11}$').hasMatch(number)) {
+      throw ApiException('invalid_request', 'BVN must be 11 digits.', status: 400);
+    }
+    if (!consent) {
+      throw ApiException('invalid_request', 'You need to agree to the check first.', status: 400);
+    }
+    if (u.bvn) throw ApiException('kyc_not_ready', 'Your BVN is already verified.', status: 409);
+    if (number.endsWith('0')) {
+      throw ApiException(
+        'kyc_mismatch',
+        "Those details don't match the records. Check the number and your date of birth, and try again.",
+        status: 422,
+      );
+    }
+    final c = _DemoBvnConsent(u, number, _now().add(const Duration(minutes: 10)));
+    final id = _bvnConsents.length + 1;
+    _bvnConsents[id] = c;
+    return _consentOut(id, c);
+  }
+
+  BvnConsent _consentOut(int id, _DemoBvnConsent c) {
+    final last4 = c.number.substring(7);
+    final contacts = [
+      BvnContact(mode: 'sms', to: '0803***$last4'),
+      BvnContact(mode: 'email', to: 'd*****@example.com'),
+    ];
+    return BvnConsent(
+      id: id,
+      contacts: contacts,
+      expiresAt: c.expires,
+      sentTo: contacts.where((x) => x.mode == c.mode).firstOrNull?.to ?? '',
+    );
+  }
+
+  _DemoBvnConsent _openConsent(int id) {
+    final c = _bvnConsents[id];
+    if (c == null || c.user != _me || c.used || !_now().isBefore(c.expires)) {
+      throw ApiException(
+        'kyc_bad_code',
+        'That code has expired or was already used. Start again to get a new one.',
+        status: 422,
+      );
+    }
+    return c;
+  }
+
+  @override
+  Future<BvnConsent> sendBvnCode(int consentId, String mode) async {
+    final c = _openConsent(consentId);
+    if (mode != 'sms' && mode != 'email') {
+      throw ApiException('invalid_request', 'Pick where to send the code.', status: 400);
+    }
+    c.mode = mode;
+    return _consentOut(consentId, c);
   }
 
   /// The demo's ID records: any 11-digit number not ending in 0, held by
@@ -709,6 +778,8 @@ class DemoAvoraApi implements AvoraApi {
     required String number,
     String dateOfBirth = '',
     bool consent = true,
+    int? consentId,
+    String code = '',
   }) async {
     final u = _me;
     if (kind != 'bvn' && kind != 'nin') throw ApiException('invalid_request', 'Choose BVN or NIN.', status: 400);
@@ -717,6 +788,24 @@ class DemoAvoraApi implements AvoraApi {
     }
     if (!consent) {
       throw ApiException('invalid_request', 'You need to agree to the check first.', status: 400);
+    }
+    if (kind == 'bvn' && bvnNeedsCode && !u.bvn) {
+      if (consentId == null) {
+        throw ApiException(
+          'kyc_code_needed',
+          'To check your BVN, we need to send a code to the phone number or email your bank has for it.',
+          status: 428,
+        );
+      }
+      final c = _openConsent(consentId);
+      if (c.number != number) {
+        throw ApiException('invalid_request', 'That approval was for a different BVN.', status: 400);
+      }
+      if (c.mode.isEmpty) throw ApiException('kyc_not_ready', 'Pick where to send the code first.', status: 409);
+      if (code != bvnCode) {
+        throw ApiException('kyc_bad_code', 'That code is wrong. Check it and try again.', status: 422);
+      }
+      c.used = true;
     }
     if (number.endsWith('0') || (u.dob.isNotEmpty && dateOfBirth.isNotEmpty && dateOfBirth != u.dob)) {
       throw ApiException(
@@ -2471,3 +2560,13 @@ String billDescription(Biller b, String plan, String customer) => switch (b.cate
   BillCategory.water || BillCategory.government => '${b.name} · $customer',
   BillCategory.insurance => '${b.name} $plan · $customer',
 };
+
+class _DemoBvnConsent {
+  _DemoBvnConsent(this.user, this.number, this.expires);
+
+  final _DemoUser user;
+  final String number;
+  final DateTime expires;
+  String mode = '';
+  bool used = false;
+}

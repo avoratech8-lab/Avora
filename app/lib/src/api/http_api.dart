@@ -246,13 +246,39 @@ class HttpAvoraApi implements AvoraApi {
     required String number,
     String dateOfBirth = '',
     bool consent = true,
+    int? consentId,
+    String code = '',
   }) async => KycStatus.fromJson(
     await _call(
       'POST',
       '/v1/me/kyc',
-      body: {'type': kind, 'number': number, 'date_of_birth': dateOfBirth, 'consent': consent},
+      body: {
+        'type': kind,
+        'number': number,
+        'date_of_birth': dateOfBirth,
+        'consent': consent,
+        'consent_id': ?consentId,
+        if (consentId != null) 'code': code,
+      },
     ),
   );
+
+  @override
+  Future<BvnConsent> startBvnConsent({
+    required String number,
+    required String dateOfBirth,
+    bool consent = true,
+  }) async => BvnConsent.fromJson(
+    await _call(
+      'POST',
+      '/v1/me/kyc/bvn/consent',
+      body: {'number': number, 'date_of_birth': dateOfBirth, 'consent': consent},
+    ),
+  );
+
+  @override
+  Future<BvnConsent> sendBvnCode(int consentId, String mode) async =>
+      BvnConsent.fromJson(await _call('POST', '/v1/me/kyc/bvn/consent/$consentId/send', body: {'mode': mode}));
 
   @override
   Future<KycStatus> submitAddress(String address) async =>

@@ -25,7 +25,8 @@ December 2026. This review covers the backend (`backend/`) and the Android app (
 - **Screening.** Each new identity is screened against sanctions and PEP lists through a `Screener` interface. A possible match doesn't raise the tier. The account goes to compliance (`GET /v1/ops/kyc/reviews`), and the customer is told it's being checked. Compliance clears it (`POST /v1/ops/kyc/{user_id}/review` with `{"outcome": "clear", "reason"}`) or rejects it. A rejection freezes the account and signs it out. Any suspicious transaction report to the NFIU is then filed by the compliance officer.
 - **Address.** A tier can require a checked home address (`POST /v1/me/kyc/address`, which ops or the provider approve with `POST /v1/ops/kyc/{user_id}/address`). The app shows this step only when a tier needs it.
 - **Tiers are a setting.** Limits, what each tier needs (`id`, `bvn`, `nin`, `address`), whether balance caps are enforced, and how many failed tries are allowed are all in the `kyc_tiers` setting. If the policy gets stricter, existing customers drop to the tier they now qualify for at once.
-- **Providers.** `kyc.Verifier` (a BVN or NIN lookup returning name, date of birth and phone) and `kyc.Screener` are interfaces, so any provider can be plugged in: NIBSS and NIMC through the partner bank, or an aggregator. Only the sandbox exists today.
+- **BVN approval code.** NIBSS releases a full BVN record only after the holder approves the lookup with a one-time code sent to the phone or email their bank holds. The app shows the masked contacts, sends the code where the customer picks, and checks it before the lookup. A wrong code counts as a failed try, each approval works once and lasts 10 minutes, and duplicate BVNs are refused before NIBSS is asked to send anything.
+- **Providers.** `kyc.Verifier` (a BVN or NIN lookup returning name, date of birth and phone), `kyc.BVNConsenter` (the approval code) and `kyc.Screener` are interfaces. Smile ID implements all three (`internal/kyc/smileid`: BVN consent, Enhanced KYC with `BVN_MFA` and `NIN_V2`, and the one-time AML check). Turn it on with `KYC_PROVIDER=smileid`, `SMILEID_PARTNER_ID`, `SMILEID_API_KEY`, `SMILEID_PRIVACY_URL` and `SMILEID_ENV` (`sandbox` until launch, then `production`, which `APP_ENV=production` insists on). Dojah or NIBSS directly can be added later by implementing the same three interfaces.
 
 ### What the partner bank must confirm
 
@@ -58,7 +59,7 @@ What's still needed is a decision, not code. Marketing needs to set the real amo
 **Needs a partner or provider (no code can close these):**
 - Partner bank rail, NIP inbound webhooks and settlement. Also agree the webhook signature scheme with the bank, including a timestamp against replays (credits are already idempotent per NIP session).
 - A real SMS or WhatsApp OTP provider.
-- A BVN, NIN and screening provider, wired into `kyc.Verifier` and `kyc.Screener`.
+- Smile ID production keys (the client is built and tested against a stand-in of their API; it still needs a run against their sandbox with real test keys), plus NIMC's `enterprise_id` registered on the Smile ID dashboard for `NIN_V2`.
 - A bill aggregator.
 
 **Security, next steps:**

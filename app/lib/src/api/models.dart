@@ -373,6 +373,36 @@ class Device {
 }
 
 /// What a KYC tier allows.
+/// Somewhere NIBSS can send a BVN approval code: a phone number or email
+/// the customer's bank holds, masked.
+class BvnContact {
+  BvnContact({required this.mode, required this.to});
+
+  factory BvnContact.fromJson(Map<String, dynamic> j) => BvnContact(mode: j['mode'] as String, to: j['to'] as String);
+
+  /// Such as sms or email.
+  final String mode;
+  final String to;
+}
+
+/// An open BVN approval: where the code can go, where it went, and until
+/// when it can be used.
+class BvnConsent {
+  BvnConsent({required this.id, required this.contacts, required this.expiresAt, this.sentTo = ''});
+
+  factory BvnConsent.fromJson(Map<String, dynamic> j) => BvnConsent(
+    id: j['consent_id'] as int,
+    contacts: (j['contacts'] as List).map((c) => BvnContact.fromJson(c as Map<String, dynamic>)).toList(),
+    sentTo: j['sent_to'] as String? ?? '',
+    expiresAt: DateTime.parse(j['expires_at'] as String),
+  );
+
+  final int id;
+  final List<BvnContact> contacts;
+  final String sentTo;
+  final DateTime expiresAt;
+}
+
 class KycTier {
   KycTier({
     required this.tier,
@@ -410,6 +440,7 @@ class KycStatus {
     this.addressStatus = 'none',
     this.review = 'clear',
     this.triesLeft = 5,
+    this.bvnNeedsCode = false,
   });
 
   factory KycStatus.fromJson(Map<String, dynamic> j) => KycStatus(
@@ -422,6 +453,7 @@ class KycStatus {
     addressStatus: j['address_status'] as String? ?? 'none',
     review: j['review'] as String? ?? 'clear',
     triesLeft: j['tries_left'] as int? ?? 5,
+    bvnNeedsCode: j['bvn_needs_code'] as bool? ?? false,
   );
 
   final int tier;
@@ -441,6 +473,10 @@ class KycStatus {
 
   /// Failed checks left today.
   final int triesLeft;
+
+  /// A BVN check needs an approval code from NIBSS first: see
+  /// [AvoraApi.startBvnConsent].
+  final bool bvnNeedsCode;
 
   bool get inReview => review != 'clear';
 

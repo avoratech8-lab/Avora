@@ -11,6 +11,8 @@ void main() {
   setUp(() async {
     now = DateTime(2026, 10, 23, 12);
     api = DemoAvoraApi(credentials: await Credentials.load(MemoryKeyValueStore()), clock: () => now);
+    // Most tests verify a BVN in one call; the approval code has its own test.
+    api.bvnNeedsCode = false;
     final c = await api.startOtp('08031234567');
     await api.verify(challengeId: c, code: DemoAvoraApi.code, pin: '135790');
   });
@@ -109,6 +111,33 @@ void main() {
       throwsA(isA<ApiException>().having((e) => e.code, 'code', 'name_locked')),
     );
     expect((await api.submitAddress('12 Allen Avenue, Ikeja, Lagos')).addressStatus, 'pending');
+  });
+
+  test('a BVN needs the approval code NIBSS sends, once', () async {
+    api.bvnNeedsCode = true;
+    expect((await api.kycStatus()).bvnNeedsCode, isTrue);
+    await expectLater(
+      api.verifyKyc(kind: 'bvn', number: '22212345671', dateOfBirth: '1994-03-14'),
+      throwsA(isA<ApiException>().having((e) => e.code, 'code', 'kyc_code_needed')),
+    );
+    final a = await api.startBvnConsent(number: '22212345671', dateOfBirth: '1994-03-14');
+    expect(a.contacts.map((c) => c.mode), ['sms', 'email']);
+    expect(a.sentTo, isEmpty);
+    await expectLater(
+      api.verifyKyc(kind: 'bvn', number: '22212345671', consentId: a.id, code: DemoAvoraApi.bvnCode),
+      throwsA(isA<ApiException>().having((e) => e.code, 'code', 'kyc_not_ready')),
+    );
+    expect((await api.sendBvnCode(a.id, 'sms')).sentTo, '0803***5671');
+    await expectLater(
+      api.verifyKyc(kind: 'bvn', number: '22212345671', consentId: a.id, code: '111111'),
+      throwsA(isA<ApiException>().having((e) => e.code, 'code', 'kyc_bad_code')),
+    );
+    final s = await api.verifyKyc(kind: 'bvn', number: '22212345671', consentId: a.id, code: DemoAvoraApi.bvnCode);
+    expect(s.tier, 2);
+    await expectLater(
+      api.sendBvnCode(a.id, 'sms'),
+      throwsA(isA<ApiException>().having((e) => e.code, 'code', 'kyc_bad_code')),
+    );
   });
 
   test('a watch-list match waits for review instead of raising the tier', () async {

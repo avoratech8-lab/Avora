@@ -118,6 +118,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/me/kyc", s.signedIn(s.kycStatus))
 	mux.HandleFunc("POST /v1/me/kyc", s.signedIn(s.verifyKYC))
 	mux.HandleFunc("POST /v1/me/kyc/address", s.signedIn(s.submitAddress))
+	mux.HandleFunc("POST /v1/me/kyc/bvn/consent", s.signedIn(s.startBVNConsent))
+	mux.HandleFunc("POST /v1/me/kyc/bvn/consent/{id}/send", s.signedIn(s.sendBVNCode))
 	mux.HandleFunc("GET /v1/me/notifications", s.signedIn(s.listNotifications))
 	mux.HandleFunc("POST /v1/me/notifications/read", s.signedIn(s.readNotifications))
 	mux.HandleFunc("GET /v1/me/profile", s.signedIn(s.getProfile))
@@ -1178,6 +1180,15 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 			"Too many tries today. For your safety, try again tomorrow or chat with us in the Help centre.")
 	case errors.Is(err, kyc.ErrInReview):
 		writeError(w, http.StatusConflict, "kyc_review", "We're checking your details. We'll let you know once we're done.")
+	case errors.Is(err, kyc.ErrConsentNeeded):
+		writeError(w, http.StatusPreconditionRequired, "kyc_code_needed",
+			"To check your BVN, we need to send a code to the phone number or email your bank has for it.")
+	case errors.Is(err, kyc.ErrBadCode):
+		msg := "That code is wrong. Check it and try again."
+		if err != kyc.ErrBadCode {
+			msg = "That code has expired or was already used. Start again to get a new one."
+		}
+		writeError(w, http.StatusUnprocessableEntity, "kyc_bad_code", msg)
 	case errors.Is(err, kyc.ErrNotReady):
 		writeError(w, http.StatusConflict, "kyc_not_ready", friendly(err))
 	case errors.Is(err, p2p.ErrRecipientFull):

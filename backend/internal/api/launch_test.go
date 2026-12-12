@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"avora/backend/internal/kyc"
 	"bytes"
 	"encoding/json"
 	"net/http"
@@ -296,3 +297,80 @@ func rawCredit(t *testing.T, srv *httptest.Server, session, nuban string, amount
 }
 
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
+
+func TestBVNApprovalCode(t *testing.T) {
+	srv, sms, s := newAPI(t)
+	s.KYC.RequireBVNConsent = true
+	ada := &client{t: t, srv: srv, sms: sms, device: "ada-phone"}
+	ada.signIn("08031234567", "482915")
+
+	if _, st := ada.call("GET", "/v1/me/kyc", nil, nil); st["bvn_needs_code"] != true {
+		t.Errorf("status should say a BVN needs a code: %v", st)
+	}
+	// A BVN without the approval step is turned back; a NIN isn't affected.
+	if code, e := ada.call("POST", "/v1/me/kyc", kycBody("bvn", "22212345678"), nil); code != http.StatusPreconditionRequired || errCode(e) != "kyc_code_needed" {
+		t.Fatalf("no code: %d %v", code, e)
+	}
+
+	start := map[string]any{"number": "22212345678", "date_of_birth": "1990-01-01", "consent": true}
+	code, c := ada.call("POST", "/v1/me/kyc/bvn/consent", start, nil)
+	if code != http.StatusOK || len(c["contacts"].([]any)) != 2 {
+		t.Fatalf("start: %d %v", code, c)
+	}
+	id := itoa(int(c["consent_id"].(float64)))
+	verify := kycBody("bvn", "22212345678")
+	verify["consent_id"] = c["consent_id"]
+	verify["code"] = kyc.SandboxCode
+
+	// The code must be sent before it can be checked.
+	if code, e := ada.call("POST", "/v1/me/kyc", verify, nil); code != http.StatusConflict || errCode(e) != "kyc_not_ready" {
+		t.Errorf("before sending: %d %v", code, e)
+	}
+	if code, _ := ada.call("POST", "/v1/me/kyc/bvn/consent/"+id+"/send", map[string]string{"mode": "carrier-pigeon"}, nil); code != http.StatusBadRequest {
+		t.Errorf("unknown mode: %d", code)
+	}
+	code, sent := ada.call("POST", "/v1/me/kyc/bvn/consent/"+id+"/send", map[string]string{"mode": "sms"}, nil)
+	if code != http.StatusOK || sent["sent_to"] != "0803***5678" {
+		t.Fatalf("send: %d %v", code, sent)
+	}
+
+	// Someone else can't use Ada's approval.
+	bola := &client{t: t, srv: srv, sms: sms, device: "bola-phone"}
+	bola.signIn("08021234567", "593816")
+	if code, e := bola.call("POST", "/v1/me/kyc", verify, nil); code != http.StatusUnprocessableEntity || errCode(e) != "kyc_bad_code" {
+		t.Errorf("another account: %d %v", code, e)
+	}
+	// Nor can it unlock a different BVN.
+	other := kycBody("bvn", "22212345679")
+	other["consent_id"], other["code"] = c["consent_id"], kyc.SandboxCode
+	if code, _ := ada.call("POST", "/v1/me/kyc", other, nil); code != http.StatusBadRequest {
+		t.Errorf("different BVN: %d", code)
+	}
+	// A wrong code counts as a failed try.
+	wrong := kycBody("bvn", "22212345678")
+	wrong["consent_id"], wrong["code"] = c["consent_id"], "000000"
+	if code, e := ada.call("POST", "/v1/me/kyc", wrong, nil); code != http.StatusUnprocessableEntity || errCode(e) != "kyc_bad_code" {
+		t.Errorf("wrong code: %d %v", code, e)
+	}
+	code, st := ada.call("POST", "/v1/me/kyc", verify, nil)
+	if code != http.StatusOK || st["tier"] != float64(2) || st["legal_name"] != "Sandbox Customer" || st["tries_left"] != float64(4) {
+		t.Fatalf("verified: %d %v", code, st)
+	}
+	// An approval works once.
+	if code, _ := ada.call("POST", "/v1/me/kyc/bvn/consent/"+id+"/send", map[string]string{"mode": "sms"}, nil); code != http.StatusUnprocessableEntity {
+		t.Errorf("reuse: %d", code)
+	}
+	// A verified BVN needs no new approval.
+	if code, _ := ada.call("POST", "/v1/me/kyc/bvn/consent", start, nil); code != http.StatusConflict {
+		t.Errorf("start again after verifying: %d", code)
+	}
+	// One BVN, one account, checked before NIBSS is asked to send anything.
+	if code, e := bola.call("POST", "/v1/me/kyc/bvn/consent", start, nil); code != http.StatusConflict || errCode(e) != "kyc_duplicate" {
+		t.Errorf("duplicate: %d %v", code, e)
+	}
+	// A BVN with no record fails at the start.
+	start["number"] = "22212345670"
+	if code, e := bola.call("POST", "/v1/me/kyc/bvn/consent", start, nil); code != http.StatusUnprocessableEntity || errCode(e) != "kyc_mismatch" {
+		t.Errorf("no record: %d %v", code, e)
+	}
+}

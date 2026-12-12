@@ -77,12 +77,23 @@ abstract class AvoraApi {
   /// Verifies a BVN or NIN ([kind] is 'bvn' or 'nin') to raise the tier.
   /// [dateOfBirth] (YYYY-MM-DD) must match the record, and [consent] says
   /// the customer agreed to the check.
+  ///
+  /// When [KycStatus.bvnNeedsCode] is set, a BVN also needs [consentId] from
+  /// [startBvnConsent] and the [code] NIBSS sent after [sendBvnCode].
   Future<KycStatus> verifyKyc({
     required String kind,
     required String number,
     String dateOfBirth = '',
     bool consent = true,
+    int? consentId,
+    String code = '',
   });
+
+  /// Starts NIBSS's approval step for a BVN and lists where the code can go.
+  Future<BvnConsent> startBvnConsent({required String number, required String dateOfBirth, bool consent = true});
+
+  /// Sends (or resends) the approval code to one of the consent's contacts.
+  Future<BvnConsent> sendBvnCode(int consentId, String mode);
 
   /// Sends a home address to be checked, for tiers that need one.
   Future<KycStatus> submitAddress(String address);
