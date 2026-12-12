@@ -25,6 +25,8 @@ func (s *Server) verifyKYC(w http.ResponseWriter, r *http.Request) {
 		Number      string `json:"number"`
 		DateOfBirth string `json:"date_of_birth"` // YYYY-MM-DD
 		Consent     bool   `json:"consent"`
+		ConsentID   int64  `json:"consent_id"` // BVN only: from /v1/me/kyc/bvn/consent
+		Code        string `json:"code"`       // the approval code NIBSS sent
 	}
 	if !readJSON(w, r, &body) {
 		return
@@ -32,13 +34,55 @@ func (s *Server) verifyKYC(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	st, err := s.KYC.Verify(r.Context(), kyc.VerifyRequest{
 		UserID: p.UserID, WalletID: p.WalletID, Kind: body.Type, Number: body.Number,
-		DateOfBirth: body.DateOfBirth, Consent: body.Consent,
+		DateOfBirth: body.DateOfBirth, Consent: body.Consent, ConsentID: body.ConsentID, Code: body.Code,
 	})
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+// startBVNConsent opens NIBSS's approval step for a BVN and lists where
+// the code can go. The app then calls sendBVNCode, and sends the code with
+// the BVN to POST /v1/me/kyc.
+func (s *Server) startBVNConsent(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Number      string `json:"number"`
+		DateOfBirth string `json:"date_of_birth"`
+		Consent     bool   `json:"consent"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	c, err := s.KYC.StartBVN(r.Context(), kyc.StartBVNRequest{
+		UserID: principal(r).UserID, Number: body.Number, DateOfBirth: body.DateOfBirth, Consent: body.Consent,
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) sendBVNCode(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", "No such approval.")
+		return
+	}
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	c, err := s.KYC.SendBVNCode(r.Context(), principal(r).UserID, id, body.Mode)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
 }
 
 func (s *Server) submitAddress(w http.ResponseWriter, r *http.Request) {

@@ -6,6 +6,9 @@
 //   - the number is 11 digits and the customer hasn't failed too often today;
 //   - the ID isn't already behind another Avora account (kept as a keyed
 //     hash, never in full);
+//   - for a BVN, the customer approves the lookup with a code NIBSS sends
+//     to the phone or email their bank holds (NIBSS's consent rule, without
+//     which a provider gets no name or date of birth back);
 //   - the record exists (BVN through NIBSS, NIN through NIMC, via whichever
 //     provider is signed) and its date of birth matches what the customer
 //     typed;
@@ -51,6 +54,10 @@ var (
 	ErrTooManyTries = errors.New("kyc: too many tries")
 	ErrInReview     = errors.New("kyc: account in review")
 	ErrNotReady     = errors.New("kyc: not ready")
+	// ErrConsentNeeded means a BVN needs its approval code: start with
+	// StartBVN, send the code with SendBVNCode, then Verify with both.
+	ErrConsentNeeded = errors.New("kyc: bvn approval code needed")
+	ErrBadCode       = errors.New("kyc: wrong or expired approval code")
 )
 
 // Requirements a tier can name.
@@ -204,11 +211,43 @@ func (i Identity) FullName() string {
 	return strings.Join(strings.Fields(i.FirstName+" "+i.MiddleName+" "+i.LastName), " ")
 }
 
-// Verifier looks up a BVN or NIN with whichever identity provider the
-// partner bank signs (NIBSS and NIMC directly, or an aggregator). It
-// returns ErrNotFound when there's no such record.
+// LookupRequest is one BVN or NIN lookup.
+type LookupRequest struct {
+	Kind   string // bvn or nin
+	Number string
+	// Session is the approved BVN consent session from BVNConsenter, for
+	// providers that need one.
+	Session string
+	// UserRef names the customer to the provider, for its audit trail. It
+	// is not personal data.
+	UserRef string
+}
+
+// Verifier looks up a BVN or NIN with whichever identity provider is
+// signed (Smile ID, Dojah, or NIBSS and NIMC directly). It returns
+// ErrNotFound when there's no such record.
 type Verifier interface {
-	Lookup(ctx context.Context, kind, number string) (Identity, error)
+	Lookup(ctx context.Context, req LookupRequest) (Identity, error)
+}
+
+// Contact is somewhere NIBSS can send a BVN approval code: the phone or
+// email the customer's bank holds, shown masked.
+type Contact struct {
+	Mode string `json:"mode"` // as the provider names it, such as sms or email
+	To   string `json:"to"`   // masked, such as 0803***4567
+}
+
+// BVNConsenter runs NIBSS's consent step for a BVN: the customer gets a
+// code on a contact their bank holds and gives it back, which proves the
+// BVN is theirs and lets the provider return the full record.
+type BVNConsenter interface {
+	// StartConsent opens a session for a BVN and lists where a code can go.
+	StartConsent(ctx context.Context, bvn string) (session string, contacts []Contact, err error)
+	// SendCode sends the code to one of the session's contacts.
+	SendCode(ctx context.Context, session, mode string) error
+	// ConfirmCode checks the code the customer typed. It returns
+	// ErrBadCode if it's wrong or expired.
+	ConfirmCode(ctx context.Context, session, code string) error
 }
 
 // Hit is a possible sanctions or PEP list match.
@@ -218,34 +257,62 @@ type Hit struct {
 	Detail string
 }
 
+// ScreenRequest is who to screen: the person on the verified ID, with the
+// phone number they signed up with.
+type ScreenRequest struct {
+	Identity
+	Phone   string // +234...
+	UserRef string
+}
+
 // Screener checks a person against sanctions and politically exposed
 // person lists.
 type Screener interface {
-	Screen(ctx context.Context, fullName string, dob time.Time) (Hit, error)
+	Screen(ctx context.Context, req ScreenRequest) (Hit, error)
 }
 
-// Sandbox stands in for both until a provider is signed. Every record is
-// "Sandbox Customer", born 1 January 1990. Numbers ending in 0 have no
+// Sandbox stands in for all three until a provider is signed. Every record
+// is "Sandbox Customer", born 1 January 1990. Numbers ending in 0 have no
 // record; numbers ending in 7 belong to "Watch Listed", whom the sandbox
-// screener flags.
+// screener flags. The BVN approval code is always SandboxCode.
 type Sandbox struct{}
 
-func (Sandbox) Lookup(_ context.Context, _, number string) (Identity, error) {
+// SandboxCode is the BVN approval code the sandbox accepts.
+const SandboxCode = "123456"
+
+func (Sandbox) Lookup(_ context.Context, req LookupRequest) (Identity, error) {
 	dob := time.Date(1990, 1, 1, 0, 0, 0, 0, time.UTC)
 	switch {
-	case strings.HasSuffix(number, "0"):
+	case strings.HasSuffix(req.Number, "0"):
 		return Identity{}, ErrNotFound
-	case strings.HasSuffix(number, "7"):
+	case strings.HasSuffix(req.Number, "7"):
 		return Identity{FirstName: "Watch", LastName: "Listed", DateOfBirth: dob}, nil
 	}
 	return Identity{FirstName: "Sandbox", LastName: "Customer", DateOfBirth: dob}, nil
 }
 
-func (Sandbox) Screen(_ context.Context, name string, _ time.Time) (Hit, error) {
-	if strings.EqualFold(name, "Watch Listed") {
+func (Sandbox) Screen(_ context.Context, req ScreenRequest) (Hit, error) {
+	if strings.EqualFold(req.FullName(), "Watch Listed") {
 		return Hit{Match: true, List: "SANDBOX", Detail: "sandbox watch list"}, nil
 	}
 	return Hit{}, nil
+}
+
+func (Sandbox) StartConsent(_ context.Context, bvn string) (string, []Contact, error) {
+	if strings.HasSuffix(bvn, "0") {
+		return "", nil, ErrNotFound
+	}
+	last := bvn[len(bvn)-4:]
+	return "sandbox-" + last, []Contact{{Mode: "sms", To: "0803***" + last}, {Mode: "email", To: "s*****@example.com"}}, nil
+}
+
+func (Sandbox) SendCode(context.Context, string, string) error { return nil }
+
+func (Sandbox) ConfirmCode(_ context.Context, _, code string) error {
+	if code != SandboxCode {
+		return ErrBadCode
+	}
+	return nil
 }
 
 type Status struct {
@@ -257,6 +324,7 @@ type Status struct {
 	AddressStatus string   `json:"address_status"` // none, pending, verified, rejected
 	Review        string   `json:"review"`         // clear, review (compliance is checking), rejected
 	TriesLeft     int      `json:"tries_left"`     // failed checks allowed before the day's limit
+	BVNNeedsCode  bool     `json:"bvn_needs_code"` // a BVN goes through StartBVN and an approval code
 	Limits        Limits   `json:"limits"`
 	Tiers         []Limits `json:"tiers"`
 	Next          *Limits  `json:"next"` // the next tier up, if any
@@ -266,23 +334,36 @@ type Service struct {
 	db       *pgxpool.Pool
 	v        Verifier
 	screener Screener
+	consent  BVNConsenter
 	hashKey  []byte
 	now      func() time.Time
+
+	// RequireBVNConsent makes every BVN check go through the approval
+	// code (StartBVN, SendBVNCode, then Verify with the code). NIBSS
+	// requires it for full BVN records.
+	RequireBVNConsent bool
 
 	// OnVerified, if set, runs in the same transaction when a customer
 	// first reaches tier 2; referral rewards hang off it.
 	OnVerified func(ctx context.Context, tx pgx.Tx, userID int64) error
 }
 
-// NewService uses v for lookups and, if it also implements Screener, for
-// screening; set another with Screen.
+// NewService uses v for lookups and, if it also implements Screener or
+// BVNConsenter, for screening and BVN approval codes; set others with
+// Screen and Consent.
 func NewService(db *pgxpool.Pool, v Verifier) *Service {
 	s := &Service{db: db, v: v, now: time.Now, hashKey: []byte("avora-kyc-sandbox-key")}
 	if sc, ok := v.(Screener); ok {
 		s.screener = sc
 	}
+	if c, ok := v.(BVNConsenter); ok {
+		s.consent = c
+	}
 	return s
 }
+
+// Consent sets who runs the BVN approval code step.
+func (s *Service) Consent(c BVNConsenter) { s.consent = c }
 
 // Screen sets the sanctions and PEP screener.
 func (s *Service) Screen(sc Screener) { s.screener = sc }
@@ -329,6 +410,7 @@ func (s *Service) Status(ctx context.Context, userID int64) (Status, error) {
 		return Status{}, err
 	}
 	st.TriesLeft = max(0, p.MaxFailuresPerDay-failed)
+	st.BVNNeedsCode = s.RequireBVNConsent
 	return st, nil
 }
 
@@ -347,65 +429,254 @@ type VerifyRequest struct {
 	Number           string
 	DateOfBirth      string // YYYY-MM-DD
 	Consent          bool   // the customer agreed to the check
+	// For a BVN when RequireBVNConsent is on: the consent StartBVN opened
+	// and the code NIBSS sent.
+	ConsentID int64
+	Code      string
 }
 
-var idRe = regexp.MustCompile(`^\d{11}$`)
+var (
+	idRe   = regexp.MustCompile(`^\d{11}$`)
+	codeRe = regexp.MustCompile(`^\d{4,8}$`)
+)
+
+// ConsentTTL is how long a customer has to type the BVN approval code.
+const ConsentTTL = 10 * time.Minute
+
+// account is what the checks need to know about the customer.
+type account struct {
+	policy   Policy
+	tier     int
+	legal    string
+	knownDOB *time.Time
+	phone    string
+	hash     string // the ID number's keyed hash
+	dob      time.Time
+	already  bool // verified before with this same number
+}
+
+// precheck runs the checks that come before asking a provider anything:
+// the request is well formed, the account isn't in review or out of tries,
+// and the ID isn't someone else's.
+func (s *Service) precheck(ctx context.Context, userID int64, kind, number, dateOfBirth string, consent bool) (account, error) {
+	var a account
+	if kind != "bvn" && kind != "nin" {
+		return a, fmt.Errorf("%w: type must be bvn or nin", ErrInvalid)
+	}
+	if !idRe.MatchString(number) {
+		return a, fmt.Errorf("%w: %s must be 11 digits", ErrInvalid, strings.ToUpper(kind))
+	}
+	dob, err := time.Parse("2006-01-02", dateOfBirth)
+	if err != nil {
+		return a, fmt.Errorf("%w: enter your date of birth", ErrInvalid)
+	}
+	a.dob = dob
+	if !consent {
+		return a, fmt.Errorf("%w: you need to agree to the check first", ErrInvalid)
+	}
+	if a.policy, err = LoadPolicy(ctx, s.db); err != nil {
+		return a, err
+	}
+	var bvnHash, ninHash *string
+	var review string
+	if err := s.db.QueryRow(ctx, `select kyc_tier, bvn_hash, nin_hash, legal_name, date_of_birth, kyc_review, phone
+		from users where id = $1`, userID).
+		Scan(&a.tier, &bvnHash, &ninHash, &a.legal, &a.knownDOB, &review, &a.phone); err != nil {
+		return a, err
+	}
+	if review != "clear" {
+		return a, ErrInReview
+	}
+	if failed, err := s.failures(ctx, s.db, userID); err != nil {
+		return a, err
+	} else if failed >= a.policy.MaxFailuresPerDay {
+		return a, ErrTooManyTries
+	}
+	a.hash = s.hash(kind, number)
+	if mine := map[string]*string{"bvn": bvnHash, "nin": ninHash}[kind]; mine != nil {
+		if *mine == a.hash {
+			a.already = true
+			return a, nil
+		}
+		return a, fmt.Errorf("%w: your %s is already verified", ErrInvalid, strings.ToUpper(kind))
+	}
+	var taken bool
+	if err := s.db.QueryRow(ctx, `select exists (select 1 from users where (bvn_hash = $1 or nin_hash = $1) and id <> $2)`,
+		a.hash, userID).Scan(&taken); err != nil {
+		return a, err
+	}
+	if taken {
+		return a, s.fail(ctx, userID, kind, "duplicate", "", ErrDuplicate)
+	}
+	return a, nil
+}
+
+// BVNConsent is an open BVN approval: where the code can go, and until
+// when it can be used.
+type BVNConsent struct {
+	ID        int64     `json:"consent_id"`
+	Contacts  []Contact `json:"contacts"`
+	SentTo    string    `json:"sent_to"` // the contact the code went to, once sent
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// StartBVNRequest opens the approval step for a BVN.
+type StartBVNRequest struct {
+	UserID      int64
+	Number      string
+	DateOfBirth string
+	Consent     bool
+}
+
+// StartBVN checks what it can before the provider is asked, then opens a
+// consent session and lists where NIBSS can send the approval code. Only
+// the BVN's keyed hash is kept; the customer gives the number again with
+// the code.
+func (s *Service) StartBVN(ctx context.Context, req StartBVNRequest) (BVNConsent, error) {
+	if s.consent == nil {
+		return BVNConsent{}, fmt.Errorf("%w: BVN approval codes aren't set up", ErrNotReady)
+	}
+	a, err := s.precheck(ctx, req.UserID, "bvn", req.Number, req.DateOfBirth, req.Consent)
+	if err != nil {
+		return BVNConsent{}, err
+	}
+	if a.already {
+		return BVNConsent{}, fmt.Errorf("%w: your BVN is already verified", ErrNotReady)
+	}
+	// Each session costs money and sends the customer a message, so they
+	// get as many a day as failed tries.
+	var opened int
+	if err := s.db.QueryRow(ctx, `select count(*) from kyc_consents where user_id = $1 and created_at > $2`,
+		req.UserID, s.now().Add(-24*time.Hour)).Scan(&opened); err != nil {
+		return BVNConsent{}, err
+	}
+	if opened >= a.policy.MaxFailuresPerDay {
+		return BVNConsent{}, ErrTooManyTries
+	}
+	session, contacts, err := s.consent.StartConsent(ctx, req.Number)
+	if errors.Is(err, ErrNotFound) {
+		return BVNConsent{}, s.fail(ctx, req.UserID, "bvn", "not_found", "", ErrMismatch)
+	}
+	if err != nil {
+		return BVNConsent{}, s.fail(ctx, req.UserID, "bvn", "error", "consent: "+err.Error(), err)
+	}
+	if len(contacts) == 0 {
+		// NIBSS has no phone or email for this BVN; the bank must update it.
+		return BVNConsent{}, s.fail(ctx, req.UserID, "bvn", "no_contact", "",
+			fmt.Errorf("%w: your bank has no phone number or email on your BVN. Ask your bank to update it, or verify with your NIN", ErrNotReady))
+	}
+	c := BVNConsent{Contacts: contacts, ExpiresAt: s.now().Add(ConsentTTL)}
+	if err := s.db.QueryRow(ctx, `insert into kyc_consents (user_id, number_hash, session, contacts, expires_at)
+		values ($1, $2, $3, $4, $5) returning id`, req.UserID, a.hash, session, contacts, c.ExpiresAt).Scan(&c.ID); err != nil {
+		return BVNConsent{}, err
+	}
+	return c, nil
+}
+
+// SendBVNCode asks NIBSS to send the approval code to one of the
+// consent's contacts. Calling it again resends.
+func (s *Service) SendBVNCode(ctx context.Context, userID, consentID int64, mode string) (BVNConsent, error) {
+	c, session, err := s.openConsent(ctx, userID, consentID)
+	if err != nil {
+		return BVNConsent{}, err
+	}
+	i := slices.IndexFunc(c.Contacts, func(x Contact) bool { return x.Mode == mode })
+	if i < 0 {
+		return BVNConsent{}, fmt.Errorf("%w: pick where to send the code", ErrInvalid)
+	}
+	if err := s.consent.SendCode(ctx, session, mode); err != nil {
+		return BVNConsent{}, err
+	}
+	c.SentTo = c.Contacts[i].To
+	if _, err := s.db.Exec(ctx, `update kyc_consents set mode = $2 where id = $1`, consentID, mode); err != nil {
+		return BVNConsent{}, err
+	}
+	return c, nil
+}
+
+// openConsent is a consent of this customer's that's unused and unexpired.
+func (s *Service) openConsent(ctx context.Context, userID, consentID int64) (BVNConsent, string, error) {
+	c := BVNConsent{ID: consentID}
+	var session, mode string
+	var used *time.Time
+	err := s.db.QueryRow(ctx, `select session, contacts, mode, expires_at, used_at from kyc_consents
+		where id = $1 and user_id = $2`, consentID, userID).Scan(&session, &c.Contacts, &mode, &c.ExpiresAt, &used)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (used != nil || !s.now().Before(c.ExpiresAt))) {
+		return BVNConsent{}, "", fmt.Errorf("%w: that approval has expired. Start again", ErrBadCode)
+	}
+	if err != nil {
+		return BVNConsent{}, "", err
+	}
+	for _, x := range c.Contacts {
+		if x.Mode == mode {
+			c.SentTo = x.To
+		}
+	}
+	return c, session, nil
+}
+
+// confirm checks the approval code for a BVN and uses up the consent. It
+// returns the provider's session for the lookup.
+func (s *Service) confirm(ctx context.Context, req VerifyRequest, hash string) (string, error) {
+	if req.ConsentID == 0 {
+		return "", ErrConsentNeeded
+	}
+	if !codeRe.MatchString(req.Code) {
+		return "", fmt.Errorf("%w: enter the code we sent you", ErrInvalid)
+	}
+	c, session, err := s.openConsent(ctx, req.UserID, req.ConsentID)
+	if err != nil {
+		return "", err
+	}
+	var numberHash string
+	if err := s.db.QueryRow(ctx, `select number_hash from kyc_consents where id = $1`, c.ID).Scan(&numberHash); err != nil {
+		return "", err
+	}
+	if !hmac.Equal([]byte(numberHash), []byte(hash)) {
+		return "", fmt.Errorf("%w: that approval was for a different BVN", ErrInvalid)
+	}
+	if c.SentTo == "" {
+		return "", fmt.Errorf("%w: pick where to send the code first", ErrNotReady)
+	}
+	err = s.consent.ConfirmCode(ctx, session, req.Code)
+	if errors.Is(err, ErrBadCode) {
+		return "", s.fail(ctx, req.UserID, "bvn", "bad_code", "", ErrBadCode)
+	}
+	if err != nil {
+		return "", s.fail(ctx, req.UserID, "bvn", "error", "consent: "+err.Error(), err)
+	}
+	// Single use: a used approval can't unlock a second lookup.
+	tag, err := s.db.Exec(ctx, `update kyc_consents set used_at = now() where id = $1 and used_at is null`, c.ID)
+	if err != nil {
+		return "", err
+	}
+	if tag.RowsAffected() == 0 {
+		return "", fmt.Errorf("%w: that approval has been used. Start again", ErrBadCode)
+	}
+	return session, nil
+}
 
 // Verify checks a BVN or NIN and raises the tier. Only the last four
 // digits and a keyed hash of the number are stored.
 func (s *Service) Verify(ctx context.Context, req VerifyRequest) (Status, error) {
 	kind := req.Kind
-	if kind != "bvn" && kind != "nin" {
-		return Status{}, fmt.Errorf("%w: type must be bvn or nin", ErrInvalid)
-	}
-	if !idRe.MatchString(req.Number) {
-		return Status{}, fmt.Errorf("%w: %s must be 11 digits", ErrInvalid, strings.ToUpper(kind))
-	}
-	dob, err := time.Parse("2006-01-02", req.DateOfBirth)
-	if err != nil {
-		return Status{}, fmt.Errorf("%w: enter your date of birth", ErrInvalid)
-	}
-	if !req.Consent {
-		return Status{}, fmt.Errorf("%w: you need to agree to the check first", ErrInvalid)
-	}
-	p, err := LoadPolicy(ctx, s.db)
+	a, err := s.precheck(ctx, req.UserID, kind, req.Number, req.DateOfBirth, req.Consent)
 	if err != nil {
 		return Status{}, err
 	}
-	var before int
-	var bvnHash, ninHash *string
-	var legal, review string
-	var knownDOB *time.Time
-	if err := s.db.QueryRow(ctx, `select kyc_tier, bvn_hash, nin_hash, legal_name, date_of_birth, kyc_review
-		from users where id = $1`, req.UserID).
-		Scan(&before, &bvnHash, &ninHash, &legal, &knownDOB, &review); err != nil {
-		return Status{}, err
+	if a.already {
+		return s.Status(ctx, req.UserID) // already verified with this number
 	}
-	if review != "clear" {
-		return Status{}, ErrInReview
-	}
-	if failed, err := s.failures(ctx, s.db, req.UserID); err != nil {
-		return Status{}, err
-	} else if failed >= p.MaxFailuresPerDay {
-		return Status{}, ErrTooManyTries
-	}
-	h := s.hash(kind, req.Number)
-	if mine := map[string]*string{"bvn": bvnHash, "nin": ninHash}[kind]; mine != nil {
-		if *mine == h {
-			return s.Status(ctx, req.UserID) // already verified with this number
+	p, legal, knownDOB, dob := a.policy, a.legal, a.knownDOB, a.dob
+
+	var session string
+	if kind == "bvn" && s.RequireBVNConsent {
+		if session, err = s.confirm(ctx, req, a.hash); err != nil {
+			return Status{}, err
 		}
-		return Status{}, fmt.Errorf("%w: your %s is already verified", ErrInvalid, strings.ToUpper(kind))
-	}
-	var taken bool
-	if err := s.db.QueryRow(ctx, `select exists (select 1 from users where (bvn_hash = $1 or nin_hash = $1) and id <> $2)`,
-		h, req.UserID).Scan(&taken); err != nil {
-		return Status{}, err
-	}
-	if taken {
-		return Status{}, s.fail(ctx, req.UserID, kind, "duplicate", "", ErrDuplicate)
 	}
 
-	id, err := s.v.Lookup(ctx, kind, req.Number)
+	id, err := s.v.Lookup(ctx, LookupRequest{Kind: kind, Number: req.Number, Session: session, UserRef: UserRef(req.UserID)})
 	if errors.Is(err, ErrNotFound) {
 		return Status{}, s.fail(ctx, req.UserID, kind, "not_found", "", ErrMismatch)
 	}
@@ -422,7 +693,7 @@ func (s *Service) Verify(ctx context.Context, req VerifyRequest) (Status, error)
 	outcome := "verified"
 	var hit Hit
 	if legal == "" && s.screener != nil {
-		if hit, err = s.screener.Screen(ctx, id.FullName(), id.DateOfBirth); err != nil {
+		if hit, err = s.screener.Screen(ctx, ScreenRequest{Identity: id, Phone: a.phone, UserRef: UserRef(req.UserID)}); err != nil {
 			return Status{}, s.fail(ctx, req.UserID, kind, "error", "screening: "+err.Error(), err)
 		}
 		if hit.Match {
@@ -441,7 +712,7 @@ func (s *Service) Verify(ctx context.Context, req VerifyRequest) (Status, error)
 			name = case when legal_name = '' then $5 else name end,
 			date_of_birth = coalesce(date_of_birth, $6::date),
 			kyc_review = $7, kyc_review_reason = $8
-		where id = $1`, req.UserID, req.Number[7:], h, id.FullName(), id.Name(), id.DateOfBirth.Format("2006-01-02"),
+		where id = $1`, req.UserID, req.Number[7:], a.hash, id.FullName(), id.Name(), id.DateOfBirth.Format("2006-01-02"),
 		map[bool]string{true: "review", false: "clear"}[hit.Match], strings.TrimSpace(hit.List+" "+hit.Detail))
 	if err != nil {
 		var unique interface{ SQLState() string }
@@ -465,7 +736,7 @@ func (s *Service) Verify(ctx context.Context, req VerifyRequest) (Status, error)
 		}
 		return s.Status(ctx, req.UserID)
 	}
-	if err := s.raise(ctx, tx, p, req.UserID, req.WalletID, before); err != nil {
+	if err := s.raise(ctx, tx, p, req.UserID, req.WalletID, a.tier); err != nil {
 		return Status{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -473,6 +744,10 @@ func (s *Service) Verify(ctx context.Context, req VerifyRequest) (Status, error)
 	}
 	return s.Status(ctx, req.UserID)
 }
+
+// UserRef is how a customer is named to identity providers: an opaque
+// reference, never their phone or name.
+func UserRef(userID int64) string { return fmt.Sprintf("avora-%d", userID) }
 
 // raise recomputes the stored tier and tells the customer if it went up.
 func (s *Service) raise(ctx context.Context, tx pgx.Tx, p Policy, userID, walletID int64, before int) error {

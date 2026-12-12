@@ -27,6 +27,7 @@ import (
 	"avora/backend/internal/disputes"
 	"avora/backend/internal/insights"
 	"avora/backend/internal/kyc"
+	"avora/backend/internal/kyc/smileid"
 	"avora/backend/internal/ledger"
 	"avora/backend/internal/migrate"
 	"avora/backend/internal/p2p"
@@ -95,7 +96,14 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	kycSvc := kyc.NewService(pool, kyc.Sandbox{})
+	idProvider, err := kycProvider(production)
+	if err != nil {
+		return err
+	}
+	kycSvc := kyc.NewService(pool, idProvider)
+	// NIBSS releases a full BVN record only after the holder approves with
+	// a code; KYC_BVN_CONSENT=off is for local tests of old app builds.
+	kycSvc.RequireBVNConsent = os.Getenv("KYC_BVN_CONSENT") != "off" || production
 	if k := os.Getenv("KYC_HASH_KEY"); k != "" {
 		kycSvc.HashKey([]byte(k))
 	} else {
@@ -240,15 +248,46 @@ func launchChecks(production bool) error {
 	if !strings.Contains(os.Getenv("DATABASE_URL"), "sslmode=verify-full") {
 		missing = append(missing, "DATABASE_URL with sslmode=verify-full")
 	}
+	if os.Getenv("KYC_PROVIDER") != "smileid" || os.Getenv("SMILEID_ENV") != "production" {
+		missing = append(missing, "KYC_PROVIDER=smileid with SMILEID_ENV=production keys (kyc.Sandbox or Smile ID's test API is in use)")
+	}
 	// These are built in only as sandboxes today. Wire the real provider
 	// in main and drop its line here.
 	missing = append(missing,
 		"a real partner bank rail (rails.Sandbox is in use)",
 		"a real SMS provider (codes are only logged)",
-		"a real BVN/NIN provider and sanctions screener (kyc.Sandbox is in use)",
 		"a real bill aggregator (bills.Sandbox is in use)",
 	)
 	return fmt.Errorf("APP_ENV=production but not ready for real money; still needed: %s", strings.Join(missing, "; "))
+}
+
+// kycProvider is who checks BVNs and NINs and screens customers, from
+// KYC_PROVIDER: "sandbox" (the default; fixed fake records) or "smileid".
+// Smile ID needs SMILEID_PARTNER_ID, SMILEID_API_KEY and
+// SMILEID_PRIVACY_URL; SMILEID_ENV=production switches from Smile ID's
+// test API to the live one. Another provider (Dojah, say) slots in here
+// by implementing kyc.Verifier, kyc.BVNConsenter and kyc.Screener.
+func kycProvider(production bool) (kyc.Verifier, error) {
+	switch p := envOr("KYC_PROVIDER", "sandbox"); p {
+	case "sandbox":
+		return kyc.Sandbox{}, nil
+	case "smileid":
+		env := envOr("SMILEID_ENV", "sandbox")
+		if env != "sandbox" && env != "production" {
+			return nil, fmt.Errorf("SMILEID_ENV must be sandbox or production, not %q", env)
+		}
+		if production != (env == "production") {
+			return nil, fmt.Errorf("SMILEID_ENV=%s doesn't match APP_ENV: live money needs live Smile ID keys, and test servers mustn't use them", env)
+		}
+		return smileid.New(smileid.Config{
+			PartnerID:  os.Getenv("SMILEID_PARTNER_ID"),
+			APIKey:     os.Getenv("SMILEID_API_KEY"),
+			Production: env == "production",
+			PrivacyURL: os.Getenv("SMILEID_PRIVACY_URL"),
+		})
+	default:
+		return nil, fmt.Errorf("KYC_PROVIDER must be sandbox or smileid, not %q", p)
+	}
 }
 
 // derive makes a separate key for each use from one secret, so a leak of

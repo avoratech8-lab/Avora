@@ -41,7 +41,7 @@ class _LimitsScreenState extends State<LimitsScreen> {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => _VerifySheet(kind: kind),
+      builder: (_) => _VerifySheet(kind: kind, needsCode: kind == 'bvn' && (_status?.bvnNeedsCode ?? false)),
     );
     if (s == null || !mounted) return;
     final raised = s.tier > (_status?.tier ?? 1);
@@ -363,10 +363,14 @@ String? isoDate(String ddmmyyyy) {
   return '${m[3]}-${m[2]}-${m[1]}';
 }
 
+/// Verifies a BVN or NIN. A BVN, when [needsCode] is set, takes two more
+/// steps first, as NIBSS requires: pick where the approval code goes (a
+/// phone or email the customer's bank holds), then type it.
 class _VerifySheet extends StatefulWidget {
-  const _VerifySheet({required this.kind});
+  const _VerifySheet({required this.kind, this.needsCode = false});
 
   final String kind;
+  final bool needsCode;
 
   @override
   State<_VerifySheet> createState() => _VerifySheetState();
@@ -375,108 +379,238 @@ class _VerifySheet extends StatefulWidget {
 class _VerifySheetState extends State<_VerifySheet> {
   final _number = TextEditingController();
   final _dob = TextEditingController();
+  final _code = TextEditingController();
   bool _consent = false;
   bool _busy = false;
   String? _error;
+
+  /// The open approval, once started; [BvnConsent.sentTo] is set once the
+  /// code has gone out.
+  BvnConsent? _approval;
+  String _mode = '';
 
   @override
   void dispose() {
     _number.dispose();
     _dob.dispose();
+    _code.dispose();
     super.dispose();
   }
 
-  bool get _ready => _number.text.length == 11 && isoDate(_dob.text) != null && _consent && !_busy;
+  bool get _detailsReady => _number.text.length == 11 && isoDate(_dob.text) != null && _consent && !_busy;
 
-  Future<void> _submit() async {
+  Future<void> _run(Future<void> Function(AvoraApi api) step) async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final s = await AppScope.of(context).api
-          .verifyKyc(kind: widget.kind, number: _number.text, dateOfBirth: isoDate(_dob.text)!, consent: _consent);
-      if (mounted) Navigator.of(context).pop(s);
+      await step(AppScope.of(context).api);
+      if (mounted) setState(() => _busy = false);
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _error = e is ApiException ? e.message : 'Something went wrong. Please try again.';
-        });
-      }
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = e is ApiException ? e.message : 'Something went wrong. Please try again.';
+        // An expired or used approval can't be retried: start over.
+        if (e is ApiException && e.code == 'kyc_bad_code' && !e.message.startsWith('That code is wrong')) {
+          _approval = null;
+          _code.clear();
+        }
+      });
     }
   }
+
+  Future<void> _verify() => _run((api) async {
+    final s = await api.verifyKyc(
+      kind: widget.kind,
+      number: _number.text,
+      dateOfBirth: isoDate(_dob.text)!,
+      consent: _consent,
+      consentId: _approval?.id,
+      code: _code.text,
+    );
+    if (mounted) Navigator.of(context).pop(s);
+  });
+
+  Future<void> _start() => _run((api) async {
+    final a = await api.startBvnConsent(number: _number.text, dateOfBirth: isoDate(_dob.text)!, consent: _consent);
+    _approval = a;
+    _mode = a.contacts.first.mode;
+  });
+
+  Future<void> _send() => _run((api) async {
+    _approval = await api.sendBvnCode(_approval!.id, _mode);
+    _code.clear();
+  });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final name = widget.kind.toUpperCase();
-    final body = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final a = _approval;
+    final Widget step;
+    if (a == null) {
+      step = _details(theme);
+    } else if (a.sentTo.isEmpty) {
+      step = _pickContact(theme, a);
+    } else {
+      step = _enterCode(theme, a);
+    }
     return Padding(
       padding: EdgeInsets.fromLTRB(24, 0, 24, 16 + MediaQuery.viewInsetsOf(context).bottom),
-      child: SafeArea(
-        child: SingleChildScrollView(
+      child: SafeArea(child: SingleChildScrollView(child: step)),
+    );
+  }
+
+  Widget _details(ThemeData theme) {
+    final name = widget.kind.toUpperCase();
+    final body = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Verify your $name', style: theme.textTheme.titleLarge),
+        const SizedBox(height: 6),
+        Text(
+          "We check it with ${widget.kind == 'bvn' ? 'NIBSS' : 'NIMC'} through our partner bank. "
+          'The name on it becomes your account name. We only keep the last 4 digits.',
+          style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 18),
+        TextField(
+          key: const Key('id-number'),
+          controller: _number,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          maxLength: 11,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: InputDecoration(labelText: '11-digit $name', counterText: ''),
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('dob'),
+          controller: _dob,
+          keyboardType: TextInputType.number,
+          inputFormatters: [_DateFormatter()],
+          decoration: InputDecoration(
+            labelText: 'Date of birth',
+            hintText: 'DD/MM/YYYY',
+            helperText: 'As it is on your $name record',
+            errorText: _error,
+            errorMaxLines: 3,
+          ),
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 8),
+        CheckboxListTile(
+          key: const Key('kyc-consent'),
+          value: _consent,
+          onChanged: (v) => setState(() => _consent = v ?? false),
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: Text(
+            'I agree that Avora may check this $name and screen it as the law requires, '
+            'under the Nigeria Data Protection Act. Avora never shares it for marketing.',
+            style: body,
+          ),
+        ),
+        const SizedBox(height: 8),
+        PrimaryButton(
+          key: const Key('id-submit'),
+          label: widget.needsCode ? 'Continue' : 'Verify',
+          loading: _busy,
+          onPressed: _detailsReady ? (widget.needsCode ? _start : _verify) : null,
+        ),
+      ],
+    );
+  }
+
+  Widget _pickContact(ThemeData theme, BvnConsent a) {
+    final muted = theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Approve the check', style: theme.textTheme.titleLarge),
+        const SizedBox(height: 6),
+        Text(
+          'NIBSS will send a one-time code to the phone number or email your bank has for this BVN. '
+          'Where should it go?',
+          style: muted,
+        ),
+        const SizedBox(height: 12),
+        RadioGroup<String>(
+          groupValue: _mode,
+          onChanged: (v) => setState(() => _mode = v ?? _mode),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Verify your $name', style: theme.textTheme.titleLarge),
-              const SizedBox(height: 6),
-              Text(
-                "We check it with ${widget.kind == 'bvn' ? 'NIBSS' : 'NIMC'} through our partner bank. "
-                'The name on it becomes your account name. We only keep the last 4 digits.',
-                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-              ),
-              const SizedBox(height: 18),
-              TextField(
-                key: const Key('id-number'),
-                controller: _number,
-                autofocus: true,
-                keyboardType: TextInputType.number,
-                maxLength: 11,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration: InputDecoration(labelText: '11-digit $name', counterText: ''),
-                onChanged: (_) => setState(() {}),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('dob'),
-                controller: _dob,
-                keyboardType: TextInputType.number,
-                inputFormatters: [_DateFormatter()],
-                decoration: InputDecoration(
-                  labelText: 'Date of birth',
-                  hintText: 'DD/MM/YYYY',
-                  helperText: 'As it is on your $name record',
-                  errorText: _error,
-                  errorMaxLines: 3,
+              for (final c in a.contacts)
+                RadioListTile<String>(
+                  key: Key('bvn-contact-${c.mode}'),
+                  value: c.mode,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(c.to),
+                  subtitle: Text(c.mode == 'sms' ? 'Text message' : (c.mode == 'email' ? 'Email' : c.mode)),
                 ),
-                onChanged: (_) => setState(() {}),
-              ),
-              const SizedBox(height: 8),
-              CheckboxListTile(
-                key: const Key('kyc-consent'),
-                value: _consent,
-                onChanged: (v) => setState(() => _consent = v ?? false),
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                title: Text(
-                  'I agree that Avora may check this $name and screen it as the law requires, '
-                  'under the Nigeria Data Protection Act. Avora never shares it for marketing.',
-                  style: body,
-                ),
-              ),
-              const SizedBox(height: 8),
-              PrimaryButton(
-                key: const Key('id-submit'),
-                label: 'Verify',
-                loading: _busy,
-                onPressed: _ready ? _submit : null,
-              ),
             ],
           ),
         ),
-      ),
+        if (_error != null) ...[
+          const SizedBox(height: 4),
+          Text(_error!, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error)),
+        ],
+        const SizedBox(height: 4),
+        Text(
+          "Not yours any more? Ask your bank to update your BVN's phone number, or verify with your NIN instead.",
+          style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 16),
+        PrimaryButton(key: const Key('bvn-send'), label: 'Send code', loading: _busy, onPressed: _busy ? null : _send),
+      ],
+    );
+  }
+
+  Widget _enterCode(ThemeData theme, BvnConsent a) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Enter the code', style: theme.textTheme.titleLarge),
+        const SizedBox(height: 6),
+        Text(
+          'We sent it to ${a.sentTo}. It works for a few minutes.',
+          style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 18),
+        TextField(
+          key: const Key('bvn-code'),
+          controller: _code,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          maxLength: 8,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: InputDecoration(labelText: 'Approval code', counterText: '', errorText: _error, errorMaxLines: 3),
+          onChanged: (_) => setState(() {}),
+        ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            key: const Key('bvn-resend'),
+            onPressed: _busy
+                ? null
+                : () => setState(() => _approval = BvnConsent(id: a.id, contacts: a.contacts, expiresAt: a.expiresAt)),
+            child: const Text("Didn't get it? Send again"),
+          ),
+        ),
+        const SizedBox(height: 8),
+        PrimaryButton(
+          key: const Key('bvn-verify'),
+          label: 'Verify',
+          loading: _busy,
+          onPressed: _code.text.length >= 4 && !_busy ? _verify : null,
+        ),
+      ],
     );
   }
 }
