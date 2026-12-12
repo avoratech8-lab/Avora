@@ -201,4 +201,62 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('DEMO USER 6782'), findsOneWidget);
   });
+
+  group('on iPhone', () {
+    final iPhone = TargetPlatformVariant.only(TargetPlatform.iOS);
+
+    testWidgets('closing the scan sheet offers to tap again', (tester) async {
+      final (app, _, nfc) = await signedInApp();
+      await tester.pumpWidget(app);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('tap')));
+      await settle(tester);
+      expect(find.textContaining('top of your iPhone'), findsOneWidget);
+      expect(find.byKey(const Key('tap-again')), findsNothing);
+
+      nfc.closeSheet();
+      await settle(tester);
+      expect(nfc.waiting, isFalse);
+      await tester.tap(find.byKey(const Key('tap-again')));
+      await settle(tester);
+      expect(nfc.waiting, isTrue);
+      expect(find.byKey(const Key('tap-again')), findsNothing);
+
+      nfc.tap(const PayCode(bankCode: '058', accountNumber: '0123456781').encode());
+      await tester.pumpAndSettle();
+      expect(find.text('DEMO USER 6781'), findsOneWidget);
+    }, variant: iPhone);
+
+    testWidgets('tap to receive explains iPhones and shows the QR code', (tester) async {
+      final (app, _, nfc) = await signedInApp(nfc: FakeNfc(canShare: false));
+      await tester.pumpWidget(app);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Add money'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('tap-to-receive')));
+      await tester.tap(find.byKey(const Key('tap-to-receive')));
+      await tester.pumpAndSettle();
+      expect(find.text("iPhones can't be tapped to pay"), findsOneWidget);
+      expect(find.byKey(const Key('pay-qr')), findsOneWidget);
+      expect(nfc.sharing, isNull);
+    }, variant: iPhone);
+
+    testWidgets('closing the sheet while writing a sticker goes back quietly', (tester) async {
+      final (app, _, nfc) = await signedInApp();
+      await tester.pumpWidget(app);
+      await tester.pumpAndSettle();
+
+      await openMore(tester, 'Tap-to-pay sticker for your shop');
+      await tester.tap(find.byKey(const Key('sticker-write')));
+      await settle(tester);
+      expect(find.text('Hold the sticker to the top of your iPhone'), findsOneWidget);
+      nfc.closeSheet();
+      await settle(tester);
+      expect(find.byKey(const Key('sticker-write')), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(nfc.written, isNull);
+    }, variant: iPhone);
+  });
 }

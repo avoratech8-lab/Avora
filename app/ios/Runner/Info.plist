@@ -6,6 +6,27 @@
 	<string>Scan a QR code to pay someone.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Unlock Avora with Face ID.</string>
+	<key>NFCReaderUsageDescription</key>
+	<string>Tap your iPhone to an Avora sticker or to a friend's phone to pay them.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save receipts to your Photos.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.avora.avora.pay</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>avora</string>
+			</array>
+		</dict>
+	</array>
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

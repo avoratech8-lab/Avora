@@ -35,3 +35,29 @@ jobs:
           path: |
             app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
             app/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+  ios:
+    # The iPhone app from the same Flutter code. Unsigned: it proves the
+    # Swift side (tap to pay with Core NFC, saving receipts) compiles. To put
+    # it on a phone, open app/ios/Runner.xcworkspace in Xcode with an Apple
+    # developer account, or install the simulator build on a Mac.
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.7
+          cache: true
+      - run: flutter pub get
+      - run: flutter build ios --release --no-codesign --obfuscate --split-debug-info=build/symbols
+      - run: flutter build ios --simulator --debug
+      - run: |
+          cd build/ios/iphonesimulator
+          zip -qry ../avora-simulator.zip Runner.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: avora-ios-simulator
+          path: app/build/ios/avora-simulator.zip

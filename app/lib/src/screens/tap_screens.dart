@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -26,13 +27,18 @@ void openTappedCode(BuildContext context, String text) {
   Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => payCodeScreen(code)));
 }
 
+bool get _iPhone => defaultTargetPlatform == TargetPlatform.iOS;
+
 /// What to show when NFC is off or missing, shared by the tap screens.
 class _NfcUnavailable extends StatelessWidget {
-  const _NfcUnavailable({required this.status, required this.onRetry, this.fallback});
+  const _NfcUnavailable({required this.status, required this.onRetry, this.fallback, this.receiving = false});
 
   final NfcStatus status;
   final VoidCallback onRetry;
   final Widget? fallback;
+
+  /// On Tap to receive, where an iPhone with NFC still can't answer by tap.
+  final bool receiving;
 
   @override
   Widget build(BuildContext context) {
@@ -44,7 +50,11 @@ class _NfcUnavailable extends StatelessWidget {
         Icon(off ? Icons.nfc_rounded : Icons.phonelink_erase_rounded, size: 56, color: theme.colorScheme.primary),
         const SizedBox(height: 16),
         Text(
-          off ? 'Turn on NFC' : "This phone can't tap to pay",
+          off
+              ? 'Turn on NFC'
+              : receiving && _iPhone
+              ? "iPhones can't be tapped to pay"
+              : "This phone can't tap to pay",
           key: const Key('nfc-unavailable'),
           textAlign: TextAlign.center,
           style: theme.textTheme.titleLarge,
@@ -53,6 +63,8 @@ class _NfcUnavailable extends StatelessWidget {
         Text(
           off
               ? 'NFC is switched off. Turn it on in your phone settings, then come back.'
+              : receiving && _iPhone
+              ? 'Apple only lets an iPhone tap to pay, not be tapped. Show them your QR code, or tap their phone or sticker instead.'
               : "It doesn't have NFC, or it can't share by tap yet. A QR code works just as well.",
           textAlign: TextAlign.center,
           style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
@@ -180,14 +192,22 @@ class TapToPayScreen extends StatefulWidget {
 class _TapToPayScreenState extends State<TapToPayScreen> with WidgetsBindingObserver, _NfcStatusCheck {
   String? _hint;
   bool _done = false;
+  bool _listening = false;
 
   @override
   void onReady() => _listen();
 
   Future<void> _listen() async {
+    if (_listening) return;
+    setState(() => _listening = true);
     while (mounted && !_done) {
       final text = await nfc.read();
-      if (text == null || !mounted) return;
+      if (!mounted) return;
+      if (text == null) {
+        // The iPhone scan sheet was closed or timed out: offer to start again.
+        setState(() => _listening = false);
+        return;
+      }
       final code = PayCode.parse(text);
       if (code == null) {
         HapticFeedback.heavyImpact();
@@ -228,7 +248,9 @@ class _TapToPayScreenState extends State<TapToPayScreen> with WidgetsBindingObse
               const Center(child: _TapPulse()),
               const SizedBox(height: 16),
               Text(
-                'Hold the back of your phone to an Avora sticker or to their phone',
+                _iPhone
+                    ? 'Hold the top of your iPhone to an Avora sticker or to their phone'
+                    : 'Hold the back of your phone to an Avora sticker or to their phone',
                 key: const Key('tap-to-pay-prompt'),
                 textAlign: TextAlign.center,
                 style: theme.textTheme.titleMedium,
@@ -243,6 +265,10 @@ class _TapToPayScreenState extends State<TapToPayScreen> with WidgetsBindingObse
                 ),
               ),
               const SizedBox(height: 24),
+              if (!_listening) ...[
+                PrimaryButton(key: const Key('tap-again'), label: 'Ready to tap', onPressed: _listen),
+                const SizedBox(height: 8),
+              ],
               scan,
             ],
           ),
@@ -304,7 +330,12 @@ class _TapToReceiveScreenState extends State<TapToReceiveScreen> with WidgetsBin
     if (s == null || (s == NfcStatus.ready && _sharing == null)) {
       body = const Center(child: CircularProgressIndicator());
     } else if (s != NfcStatus.ready || _sharing == false) {
-      body = _NfcUnavailable(status: s == NfcStatus.off ? s : NfcStatus.unsupported, onRetry: checkNfc, fallback: qr);
+      body = _NfcUnavailable(
+        status: s == NfcStatus.off ? s : NfcStatus.unsupported,
+        onRetry: checkNfc,
+        fallback: qr,
+        receiving: true,
+      );
     } else {
       body = ListView(
         padding: const EdgeInsets.all(24),
@@ -384,6 +415,8 @@ class _TapStickerScreenState extends State<TapStickerScreen> with WidgetsBinding
       if (!mounted) return;
       HapticFeedback.mediumImpact();
       setState(() => _step = _StickerStep.done);
+    } on NfcCancelled {
+      if (mounted) setState(() => _step = _StickerStep.form);
     } on NfcException catch (e) {
       if (!mounted) return;
       setState(() => _step = _StickerStep.form);
@@ -456,7 +489,7 @@ class _TapStickerScreenState extends State<TapStickerScreen> with WidgetsBinding
             const Center(child: _TapPulse(icon: Icons.nfc_rounded)),
             const SizedBox(height: 16),
             Text(
-              'Hold the sticker to the back of your phone',
+              _iPhone ? 'Hold the sticker to the top of your iPhone' : 'Hold the sticker to the back of your phone',
               key: const Key('sticker-hold'),
               textAlign: TextAlign.center,
               style: theme.textTheme.titleMedium,
