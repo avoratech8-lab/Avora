@@ -117,6 +117,19 @@ void main() {
     expect(find.text('Delivered'), findsOneWidget);
     expect(find.byKey(const Key('share')), findsOneWidget);
 
+    // Share opens the branded receipt, with image and PDF.
+    await tester.tap(find.byKey(const Key('share')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('receipt-document')), findsOneWidget);
+    expect(find.byKey(const Key('receipt-logo')), findsOneWidget);
+    expect(find.text('Transaction Receipt'), findsOneWidget);
+    expect(find.text('Beneficiary:'), findsOneWidget);
+    expect(find.text('Sender:'), findsOneWidget);
+    expect(find.byKey(const Key('share-image')), findsOneWidget);
+    expect(find.byKey(const Key('share-pdf')), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
     // Back home: balance, activity and "Send again" show it.
     await tester.tap(find.byKey(const Key('done')));
     await tester.pumpAndSettle();
