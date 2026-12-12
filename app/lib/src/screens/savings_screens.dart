@@ -9,8 +9,10 @@ import '../ids.dart';
 import '../money.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import 'circle_screens.dart';
 import 'round_up.dart';
 import 'shell_screen.dart';
+import 'wealth_screens.dart';
 
 String percent(int bps) => '${(bps / 100).toStringAsFixed(bps % 100 == 0 ? 0 : 1)}%';
 
@@ -24,7 +26,7 @@ String termLabel(int days) => switch (days) {
 
 const _disclosure =
     'Avora savings follow non-interest banking. Your money is invested by our partner bank and you get a share of '
-    'the actual profit each month. Expected rates are a guide, not a promise.';
+    'the actual profit: every day on goal pots, each month on locked plans. Expected rates are a guide, not a promise.';
 
 /// Savings tab: totals, the two products, and every pot.
 class SavingsTab extends StatefulWidget {
@@ -77,6 +79,7 @@ class SavingsTabState extends State<SavingsTab> {
     final closed = pots?.where((p) => !p.open).toList() ?? const [];
     final total = open.fold<int>(0, (a, p) => a + p.balance);
     final profit = (pots ?? const []).fold<int>(0, (a, p) => a + p.profitEarned);
+    final yesterday = open.fold<int>(0, (a, p) => a + p.profitLastDay);
     final api = AppScope.of(context).api;
     final topRate = rates == null ? 0 : rates.terms.map((t) => t.rateBps).fold(0, (a, b) => a > b ? a : b);
 
@@ -121,6 +124,29 @@ class SavingsTabState extends State<SavingsTab> {
                     'Profit share earned: ${formatNaira(profit)}',
                     style: theme.textTheme.bodyMedium?.copyWith(color: Brand.peach),
                   ),
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.trending_up_rounded, size: 16, color: Colors.white),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            yesterday > 0 ? '+${formatNaira(yesterday)} yesterday' : 'Goal pots grow every day',
+                            key: const Key('savings-yesterday'),
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelMedium?.copyWith(color: Colors.white),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -145,7 +171,7 @@ class SavingsTabState extends State<SavingsTab> {
                       icon: Icons.flag_rounded,
                       title: 'Goal',
                       body: 'Save toward something. Add or take out any time.',
-                      rate: 'About ${percent(rates!.goalBps)} a year',
+                      rate: 'About ${percent(rates!.goalBps)} a year, paid daily',
                       onTap: () => _open(NewPotScreen(kind: PotKind.goal, rates: rates)),
                     ),
                   ),
@@ -162,9 +188,27 @@ class SavingsTabState extends State<SavingsTab> {
                   ),
                 ],
               ),
+              const SizedBox(height: 12),
+              Card(
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  key: const Key('growth'),
+                  leading: Icon(Icons.show_chart_rounded, color: theme.colorScheme.primary, size: 30),
+                  title: const Text('See how your money grows'),
+                  subtitle: const Text('Try an amount and a monthly top-up.'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _open(GrowthScreen(rates: rates)),
+                ),
+              ),
               const SizedBox(height: 16),
               RoundUpCard(
                 key: ValueKey(_loads),
+                goals: open.where((p) => p.kind == PotKind.goal).toList(),
+                onChanged: refresh,
+              ),
+              const SizedBox(height: 12),
+              AutoSaveCard(
+                key: ValueKey('autosave:$_loads'),
                 goals: open.where((p) => p.kind == PotKind.goal).toList(),
                 onChanged: refresh,
               ),
@@ -178,6 +222,18 @@ class SavingsTabState extends State<SavingsTab> {
                     onTap: () => _open(PotScreen(pot: p)),
                   ),
               ],
+              const SizedBox(height: 12),
+              Card(
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  key: const Key('savings-circles'),
+                  leading: Icon(Icons.diversity_3_rounded, color: theme.colorScheme.primary, size: 30),
+                  title: const Text('Savings circles'),
+                  subtitle: const Text('Ajo with friends. The pot waits safely in Avora and pays out by itself.'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _open(const CirclesScreen()),
+                ),
+              ),
               if (closed.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 ExpansionTile(
@@ -314,6 +370,11 @@ class _PotTile extends StatelessWidget {
                         children: [
                           Text(p.name, style: theme.textTheme.titleSmall),
                           Text(sub, style: theme.textTheme.bodySmall),
+                          if (p.open && p.profitLastDay > 0)
+                            Text(
+                              '+${formatNaira(p.profitLastDay)} yesterday',
+                              style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.primary),
+                            ),
                         ],
                       ),
                     ),

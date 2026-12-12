@@ -39,6 +39,7 @@ abstract class AvoraApi {
     required int amount,
     required String pin,
     required String idempotencyKey,
+    String? voucherId,
   });
   Future<BillPayment> billPayment(String id);
 
@@ -122,8 +123,16 @@ abstract class AvoraApi {
 
   Future<RoundUp> roundUp();
 
-  /// Turns round-ups on into a goal pot, or off when [potId] is ''.
-  Future<RoundUp> setRoundUp({required String potId, required int step});
+  /// The nightly sweep of spare wallet money into a goal pot.
+  Future<AutoSave> autoSave();
+
+  /// Turns auto-save on into [potId], keeping [keep] in the wallet, or off
+  /// when [potId] is empty.
+  Future<AutoSave> setAutoSave({required String potId, required int keep});
+
+  /// Turns round-ups and spend & save on into a goal pot, or both off when
+  /// [potId] is ''. A [step] of 0 saves only the [percent].
+  Future<RoundUp> setRoundUp({required String potId, required int step, int percent = 0});
 
   Future<ScheduleList> schedules();
 
@@ -154,6 +163,44 @@ abstract class AvoraApi {
   /// Pays the viewer's share to whoever asked.
   Future<SplitBill> paySplit(String id, String pin);
   Future<SplitBill> declineSplit(String id);
+
+  Future<List<SavingsCircle>> circles();
+  Future<SavingsCircle> circle(String id);
+
+  /// Starts a circle with me first and invites [people] (@tag or phone) in
+  /// the payout order given.
+  Future<SavingsCircle> createCircle({
+    required String name,
+    required int amount,
+    required CircleFrequency frequency,
+    required List<String> people,
+  });
+
+  /// Joins a circle I was invited to; [autopay] pays each round on its date.
+  Future<SavingsCircle> joinCircle(String id, {required String pin, bool autopay = false});
+  Future<SavingsCircle> declineCircle(String id);
+
+  /// Begins round 1 with everyone who has joined. Only whoever started it.
+  Future<SavingsCircle> startCircle(String id);
+
+  /// Ends a circle that hasn't started. Only whoever started it.
+  Future<void> cancelCircle(String id);
+  Future<SavingsCircle> setCircleAutopay(String id, {required bool on, String pin = ''});
+
+  /// Puts in my share for the current round.
+  Future<SavingsCircle> payCircle(String id, String pin);
+
+  /// What Avora has paid me: cashback, savings profit and invite rewards.
+  Future<Earnings> earnings();
+
+  /// The Rewards tab: check-in streak, vouchers, tasks and this month's totals.
+  Future<RewardsSummary> rewards();
+
+  /// Today's check-in. Throws `checked_in` if it's already done.
+  Future<(RewardsSummary, RewardPrize)> checkIn();
+
+  /// Pays a finished task's reward, once.
+  Future<(RewardsSummary, RewardPrize)> claimRewardTask(String id);
 
   Future<ReferralSummary> referrals();
 

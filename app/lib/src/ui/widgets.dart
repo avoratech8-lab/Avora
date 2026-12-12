@@ -375,3 +375,21 @@ void showComingSoon(BuildContext context, String feature, IconData icon) {
     },
   );
 }
+
+/// A small orange "6% back" label.
+class CashbackPill extends StatelessWidget {
+  const CashbackPill({super.key, required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    decoration: BoxDecoration(color: Brand.orange, borderRadius: BorderRadius.circular(8)),
+    child: Text(
+      text,
+      maxLines: 1,
+      style: Theme.of(context).textTheme.labelSmall?.copyWith(color: Brand.navy, fontWeight: FontWeight.w700),
+    ),
+  );
+}

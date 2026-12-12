@@ -18,6 +18,10 @@ String categoryTitle(BillCategory c) => switch (c) {
   BillCategory.internet => 'Pay for internet',
   BillCategory.education => 'Exam PINs',
   BillCategory.betting => 'Fund betting wallet',
+  BillCategory.water => 'Pay water bill',
+  BillCategory.transport => 'Tolls and transit',
+  BillCategory.government => 'Government and tax',
+  BillCategory.insurance => 'Buy insurance',
 };
 
 /// Any bill: pick the provider, enter the phone, meter, smartcard or user
@@ -42,10 +46,14 @@ class _BillerScreenState extends State<BillerScreen> {
   String? _customerError;
   bool _looking = false;
   int _lookup = 0;
+  List<Voucher> _vouchers = const [];
+  String? _voucherId; // the customer's pick
+  bool _picked = false; // they picked, or chose none; else the best voucher is used
 
   BillCategory get _cat => widget.category;
   bool get _isPhone => _biller?.byPhone ?? (_cat == BillCategory.airtime || _cat == BillCategory.data);
   bool get _isBetting => _cat == BillCategory.betting;
+  bool get _textId => _biller?.textId ?? _isBetting;
 
   @override
   void didChangeDependencies() {
@@ -54,8 +62,13 @@ class _BillerScreenState extends State<BillerScreen> {
   }
 
   Future<void> _load() async {
+    final api = AppScope.of(context).api;
+    // Vouchers are a bonus: the bill can still be paid without them.
+    api.rewards().then((r) {
+      if (mounted) setState(() => _vouchers = r.vouchers);
+    }, onError: (_) {});
     try {
-      final all = await AppScope.of(context).api.billers();
+      final all = await api.billers();
       if (!mounted) return;
       final mine = all.where((b) => b.category == _cat).toList();
       setState(() {
@@ -91,7 +104,7 @@ class _BillerScreenState extends State<BillerScreen> {
     });
     final b = _biller;
     final c = _customer.text.trim();
-    if (b == null || !b.needsLookup || c.length < (_isBetting ? 4 : 10)) return;
+    if (b == null || !b.needsLookup || c.length < (_textId ? 4 : 10)) return;
     setState(() => _looking = true);
     AppScope.of(context).api
         .validateBillCustomer(billerId: b.id, customer: c)
@@ -121,6 +134,62 @@ class _BillerScreenState extends State<BillerScreen> {
     return null;
   }
 
+  List<Voucher> get _fitting {
+    final a = _chosenAmount;
+    if (a == null) return const [];
+    return _vouchers.where((v) => v.fits(_cat, a)).toList();
+  }
+
+  /// The voucher this payment uses: the customer's pick, else the one that
+  /// takes the most off.
+  Voucher? get _voucher {
+    final fit = _fitting;
+    final a = _chosenAmount;
+    if (fit.isEmpty || a == null) return null;
+    if (_picked) return fit.where((v) => v.id == _voucherId).firstOrNull;
+    return fit.reduce((x, y) => y.off(a) > x.off(a) ? y : x);
+  }
+
+  int get _off => _voucher?.off(_chosenAmount!) ?? 0;
+
+  Future<void> _pickVoucher() async {
+    final a = _chosenAmount!;
+    final current = _voucher;
+    final picked = await showModalBottomSheet<(Voucher?,)>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(title: Text('Use a voucher')),
+            for (final v in _fitting)
+              ListTile(
+                key: Key('voucher-${v.id}'),
+                leading: Icon(
+                  v == current ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+                title: Text('${formatNaira(v.off(a))} off'),
+                subtitle: Text('Expires ${v.expiresAt.day}/${v.expiresAt.month}'),
+                onTap: () => Navigator.pop(context, (v,)),
+              ),
+            ListTile(
+              key: const Key('voucher-none'),
+              leading: Icon(current == null ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded),
+              title: const Text("Don't use a voucher"),
+              onTap: () => Navigator.pop(context, (null,)),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null) return;
+    setState(() {
+      _picked = true;
+      _voucherId = picked.$1?.id;
+    });
+  }
+
   bool get _ready {
     final b = _biller;
     if (b == null || _chosenAmount == null || _amountProblem != null) return false;
@@ -133,6 +202,8 @@ class _BillerScreenState extends State<BillerScreen> {
     final b = _biller!;
     final amount = _chosenAmount!;
     final cashback = b.cashback(amount);
+    final voucher = _voucher;
+    final off = _off;
     final customer = _customer.text.trim();
     final api = AppScope.of(context).api;
     final payment = await showModalBottomSheet<BillPayment>(
@@ -141,15 +212,16 @@ class _BillerScreenState extends State<BillerScreen> {
       builder: (_) => ConfirmSheet<BillPayment>(
         title: categoryTitle(_cat),
         avatar: b.name,
-        headline: formatNaira(amount),
+        headline: formatNaira(amount - off),
         rows: [
           ('Provider', b.name),
           if (_plan != null) ('Plan', _plan!.name),
           (b.customerLabel, customer),
           if (_customerName != null && _customerName!.isNotEmpty) ('Name', _customerName!),
           ('Fee', 'Free'),
+          if (off > 0) ('Voucher', '−${formatNaira(off)}'),
           if (cashback > 0) ('Cashback', '+${formatNaira(cashback)}'),
-          ('Total', formatNaira(amount)),
+          ('Total', formatNaira(amount - off)),
         ],
         footnote: _isBetting
             ? 'For 18+ only. Please play responsibly. If it fails, the money comes straight back.'
@@ -161,6 +233,7 @@ class _BillerScreenState extends State<BillerScreen> {
           amount: amount,
           pin: pin,
           idempotencyKey: key,
+          voucherId: voucher?.id,
         ),
       ),
     );
@@ -216,14 +289,14 @@ class _BillerScreenState extends State<BillerScreen> {
                         TextField(
                           key: const Key('bill-customer'),
                           controller: _customer,
-                          keyboardType: _isBetting ? TextInputType.text : TextInputType.number,
+                          keyboardType: _textId ? TextInputType.text : TextInputType.number,
                           autocorrect: false,
                           inputFormatters: [
-                            if (_isBetting)
+                            if (_textId)
                               FilteringTextInputFormatter.allow(RegExp('[A-Za-z0-9]'))
                             else
                               FilteringTextInputFormatter.digitsOnly,
-                            LengthLimitingTextInputFormatter(_isBetting ? 20 : 13),
+                            LengthLimitingTextInputFormatter(_textId ? 20 : 13),
                           ],
                           style: theme.textTheme.titleMedium?.copyWith(letterSpacing: 1.2),
                           decoration: InputDecoration(
@@ -306,11 +379,43 @@ class _BillerScreenState extends State<BillerScreen> {
                       ],
                     ),
                   ),
+                  if (_fitting.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                      child: Material(
+                        color: Brand.orange.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(14),
+                        child: InkWell(
+                          key: const Key('bill-voucher'),
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: _pickVoucher,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            child: Row(
+                              children: [
+                                Icon(Icons.local_activity_rounded, size: 20, color: theme.colorScheme.primary),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    _off > 0
+                                        ? 'Voucher: ${formatNaira(_off)} off'
+                                        : 'Use a voucher (${_fitting.length} available)',
+                                    style: theme.textTheme.bodyMedium,
+                                  ),
+                                ),
+                                Text('Change', style: theme.textTheme.labelMedium),
+                                const Icon(Icons.chevron_right_rounded),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
                     child: PrimaryButton(
                       key: const Key('bill-continue'),
-                      label: _chosenAmount == null ? 'Continue' : 'Pay ${formatNaira(_chosenAmount!)}',
+                      label: _chosenAmount == null ? 'Continue' : 'Pay ${formatNaira(_chosenAmount! - _off)}',
                       onPressed: _ready ? _continue : null,
                     ),
                   ),
@@ -393,6 +498,10 @@ class _ProviderGrid extends StatelessWidget {
                   InitialsAvatar(text: b.name, size: 40),
                   const SizedBox(height: 6),
                   Text(b.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelMedium),
+                  if (b.cashbackBps > 0) ...[
+                    const SizedBox(height: 4),
+                    CashbackPill(text: '${b.cashbackRate} back', key: Key('rate-${b.id}')),
+                  ],
                 ],
               ),
             ),

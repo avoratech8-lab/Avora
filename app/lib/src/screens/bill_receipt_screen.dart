@@ -79,6 +79,10 @@ class _BillReceiptScreenState extends State<BillReceiptScreen> {
           BillCategory.internet => 'Internet',
           BillCategory.education => 'Exam PIN',
           BillCategory.betting => 'Betting top-up',
+          BillCategory.water => 'Water bill',
+          BillCategory.transport => 'Transport top-up',
+          BillCategory.government => 'Government payment',
+          BillCategory.insurance => 'Insurance',
         },
       ),
       ('Provider', p.billerName),
@@ -117,5 +121,9 @@ class _BillReceiptScreenState extends State<BillReceiptScreen> {
     BillCategory.internet => 'Your ${p.billerName} plan is active.',
     BillCategory.education => 'Here is your PIN. Keep it safe; you need it on the ${p.billerName} website.',
     BillCategory.betting => 'Your ${p.billerName} wallet has been funded.',
+    BillCategory.water => 'Your ${p.billerName} account has been paid.',
+    BillCategory.transport => 'Your ${p.billerName} balance has been topped up.',
+    BillCategory.government => 'Paid. Keep the reference as your proof of payment.',
+    BillCategory.insurance => 'You are covered. Your certificate goes to your notifications and email.',
   };
 }

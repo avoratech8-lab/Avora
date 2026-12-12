@@ -3,8 +3,10 @@ import 'package:flutter/material.dart';
 import '../api/models.dart';
 import '../app.dart';
 import '../dates.dart';
+import '../money.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import 'protect_screens.dart';
 
 /// Me → Help centre: searchable answers, and a way to chat.
 class HelpCentreScreen extends StatefulWidget {
@@ -57,6 +59,41 @@ class _HelpCentreScreenState extends State<HelpCentreScreen> {
               prefixIcon: Icon(Icons.search_rounded),
             ),
             onChanged: (v) => setState(() => _q = v.trim()),
+          ),
+          const SizedBox(height: 16),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _QuickHelp(
+                    key: const Key('help-wrong-account'),
+                    icon: Icons.swap_horiz_rounded,
+                    label: 'Sent to the wrong account',
+                    onTap: () => _report(context, ProblemReason.wrongAccount),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _QuickHelp(
+                    key: const Key('help-scam'),
+                    icon: Icons.report_gmailerrorred_rounded,
+                    label: 'I was scammed',
+                    onTap: () => _report(context, ProblemReason.scam),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _QuickHelp(
+                    key: const Key('help-freeze'),
+                    icon: Icons.ac_unit_rounded,
+                    label: 'Freeze my account',
+                    onTap: () =>
+                        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const FreezeScreen())),
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 16),
           if (_articles == null && _error == null)
@@ -124,6 +161,119 @@ class _HelpCentreScreenState extends State<HelpCentreScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Picks one of my recent payments, then reports it for [reason].
+Future<void> _report(BuildContext context, ProblemReason reason) async {
+  final line = await showModalBottomSheet<StatementLine>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (_) => _PickPaymentSheet(reason: reason),
+  );
+  if (line == null || !context.mounted) return;
+  final sent = await showReportProblem(
+    context,
+    ref: line.ref,
+    what: '${formatNaira(-line.amount)} · ${line.description}',
+    reason: reason,
+  );
+  if (sent && context.mounted) showMessage(context, "Report sent. We'll reply in your notifications.");
+}
+
+class _QuickHelp extends StatelessWidget {
+  const _QuickHelp({super.key, required this.icon, required this.label, required this.onTap});
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
+          child: Column(
+            children: [
+              Icon(icon, color: Brand.danger),
+              const SizedBox(height: 6),
+              Text(label, textAlign: TextAlign.center, maxLines: 2, style: theme.textTheme.labelMedium),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PickPaymentSheet extends StatelessWidget {
+  const _PickPaymentSheet({required this.reason});
+
+  final ProblemReason reason;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height * 0.6,
+        child: FutureBuilder<List<StatementLine>>(
+          future: AppScope.of(context).api.statement(),
+          builder: (context, snap) {
+            final lines = (snap.data ?? const <StatementLine>[])
+                .where(
+                  (l) =>
+                      l.amount < 0 &&
+                      l.ref.isNotEmpty &&
+                      !l.kind.startsWith('savings_') &&
+                      !l.kind.startsWith('circle_'),
+                )
+                .take(20)
+                .toList();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Text(
+                    reason == ProblemReason.scam ? 'Which payment went to the scammer?' : 'Which payment was it?',
+                    style: theme.textTheme.titleLarge,
+                  ),
+                ),
+                if (snap.connectionState != ConnectionState.done)
+                  const Expanded(child: Center(child: CircularProgressIndicator()))
+                else if (lines.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(20),
+                    child: Text('No recent payments to report. Chat with us and we\'ll help.'),
+                  )
+                else
+                  Expanded(
+                    child: ListView(
+                      children: [
+                        for (final (i, l) in lines.indexed)
+                          ListTile(
+                            key: Key('pick-payment-$i'),
+                            title: Text(l.description, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(formatWhen(l.at)),
+                            trailing: Text(formatNaira(-l.amount), style: theme.textTheme.titleSmall),
+                            onTap: () => Navigator.pop(context, l),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }

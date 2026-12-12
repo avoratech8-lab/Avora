@@ -76,11 +76,11 @@ class _RoundUpCardState extends State<RoundUpCard> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(on ? 'Round-ups are on' : 'Save your change', style: theme.textTheme.titleSmall),
+                    Text(on ? 'Saving as you spend' : 'Save as you spend', style: theme.textTheme.titleSmall),
                     Text(
                       on
-                          ? 'Every payment rounds up to the next ${_short(r.step)}, into ${pot.name}.'
-                          : 'Round each payment up to the next ₦100 and save the difference.',
+                          ? '${_describe(r)}, into ${pot.name}.'
+                          : 'Round each payment up, or save a percentage of it, without thinking about it.',
                       key: const Key('roundup-status'),
                       style: theme.textTheme.bodySmall,
                     ),
@@ -96,6 +96,11 @@ class _RoundUpCardState extends State<RoundUpCard> {
   }
 }
 
+String _describe(RoundUp r) => [
+  if (r.step > 0) 'Rounding up to the next ${_short(r.step)}',
+  if (r.percent > 0) '${r.step > 0 ? 'plus' : 'Saving'} ${r.percent}% of every payment',
+].join(' ');
+
 class _RoundUpSheet extends StatefulWidget {
   const _RoundUpSheet({required this.current, required this.goals});
 
@@ -110,7 +115,8 @@ class _RoundUpSheetState extends State<_RoundUpSheet> {
   late String _pot = widget.goals.any((p) => p.id == widget.current.potId)
       ? widget.current.potId
       : (widget.goals.firstOrNull?.id ?? '');
-  late int _step = widget.current.step;
+  late int _step = widget.current.on ? widget.current.step : 10000;
+  late int _percent = widget.current.percent;
   bool _busy = false;
   String? _error;
 
@@ -120,7 +126,7 @@ class _RoundUpSheetState extends State<_RoundUpSheet> {
       _error = null;
     });
     try {
-      final r = await AppScope.of(context).api.setRoundUp(potId: potId, step: _step);
+      final r = await AppScope.of(context).api.setRoundUp(potId: potId, step: _step, percent: _percent);
       if (mounted) Navigator.pop(context, r);
     } catch (e) {
       if (mounted) {
@@ -136,7 +142,8 @@ class _RoundUpSheetState extends State<_RoundUpSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final example = 245000; // ₦2,450
-    final extra = RoundUp(potId: 'x', step: _step).extraFor(example);
+    final extra = RoundUp(potId: 'x', step: _step, percent: _percent).extraFor(example);
+    final nothing = _step == 0 && _percent == 0;
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
@@ -144,31 +151,51 @@ class _RoundUpSheetState extends State<_RoundUpSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('Round-ups', style: theme.textTheme.titleLarge),
+            Text('Save as you spend', style: theme.textTheme.titleLarge),
             const SizedBox(height: 6),
             Text(
-              'Pay ${_short(example)} and we save ${_short(extra)} so it comes to '
-              '${_short(example + extra)}. It works on transfers, bills, Avora payments and card payments, '
-              "and skips when your balance is too low.",
+              nothing
+                  ? 'Choose a round-up, a percentage, or both.'
+                  : 'Pay ${_short(example)} and we save ${formatNaira(extra)} too. It works on transfers, bills, '
+                        'Avora payments and card payments, and skips when your balance is too low.',
+              key: const Key('roundup-example'),
               style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
             ),
             const SizedBox(height: 16),
             if (widget.goals.isEmpty)
               Text(
-                'Open a goal pot first. Round-ups go into it.',
+                'Open a goal pot first. What you save goes into it.',
                 style: theme.textTheme.bodyMedium?.copyWith(color: Brand.warning),
               )
             else ...[
               Text('Round up to the next', style: theme.textTheme.labelMedium),
               const SizedBox(height: 8),
               SegmentedButton<int>(
+                showSelectedIcon: false,
                 segments: const [
+                  ButtonSegment(value: 0, label: Text('Off')),
                   ButtonSegment(value: 1000, label: Text('₦10')),
                   ButtonSegment(value: 10000, label: Text('₦100')),
                   ButtonSegment(value: 100000, label: Text('₦1,000')),
                 ],
                 selected: {_step},
                 onSelectionChanged: (s) => setState(() => _step = s.first),
+              ),
+              const SizedBox(height: 16),
+              Text('And save a percentage of each payment', style: theme.textTheme.labelMedium),
+              const SizedBox(height: 8),
+              SegmentedButton<int>(
+                key: const Key('spend-save-percent'),
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(value: 0, label: Text('Off')),
+                  ButtonSegment(value: 1, label: Text('1%')),
+                  ButtonSegment(value: 2, label: Text('2%')),
+                  ButtonSegment(value: 5, label: Text('5%')),
+                  ButtonSegment(value: 10, label: Text('10%')),
+                ],
+                selected: {_percent},
+                onSelectionChanged: (s) => setState(() => _percent = s.first),
               ),
               const SizedBox(height: 16),
               Text('Save into', style: theme.textTheme.labelMedium),
@@ -193,9 +220,9 @@ class _RoundUpSheetState extends State<_RoundUpSheet> {
             const SizedBox(height: 12),
             PrimaryButton(
               key: const Key('roundup-save'),
-              label: widget.current.on ? 'Save' : 'Turn on round-ups',
+              label: widget.current.on ? 'Save' : 'Turn on',
               loading: _busy,
-              onPressed: _pot.isEmpty ? null : () => _save(_pot),
+              onPressed: _pot.isEmpty || nothing ? null : () => _save(_pot),
             ),
             if (widget.current.on)
               TextButton(
