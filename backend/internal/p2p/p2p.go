@@ -17,14 +17,20 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"avora/backend/internal/auth"
+	"avora/backend/internal/kyc"
 	"avora/backend/internal/ledger"
 	"avora/backend/internal/notify"
 )
 
 var (
-	ErrInvalid             = errors.New("p2p: invalid request")
-	ErrNotFound            = errors.New("p2p: no Avora customer found")
-	ErrSelf                = errors.New("p2p: can't send to yourself")
+	ErrInvalid  = errors.New("p2p: invalid request")
+	ErrNotFound = errors.New("p2p: no Avora customer found")
+	ErrSelf     = errors.New("p2p: can't send to yourself")
+	// ErrRecipientFull: the payment would take the person paid past their
+	// KYC tier's balance cap.
+	ErrRecipientFull = errors.New("p2p: recipient can't hold that much")
+	// ErrNameLocked: a verified customer's name comes from their ID.
+	ErrNameLocked          = errors.New("p2p: name comes from the verified ID")
 	ErrTagTaken            = errors.New("p2p: tag taken")
 	ErrIdempotencyConflict = errors.New("p2p: idempotency key reused for a different transfer")
 )
@@ -93,6 +99,18 @@ func (s *Service) UpdateProfile(ctx context.Context, userID int64, name, tag str
 	if reserved[tag] {
 		return Profile{}, ErrTagTaken
 	}
+	if name != "" {
+		if staffName(name) {
+			return Profile{}, fmt.Errorf("%w: pick a name that doesn't look like Avora staff", ErrInvalid)
+		}
+		var current, legal string
+		if err := s.db.QueryRow(ctx, `select name, legal_name from users where id = $1`, userID).Scan(&current, &legal); err != nil {
+			return Profile{}, err
+		}
+		if legal != "" && name != current {
+			return Profile{}, ErrNameLocked
+		}
+	}
 	_, err := s.db.Exec(ctx, `
 		update users set name = coalesce(nullif($2, ''), name), tag = coalesce(nullif($3, ''), tag)
 		where id = $1`, userID, name, tag)
@@ -104,6 +122,20 @@ func (s *Service) UpdateProfile(ctx context.Context, userID int64, name, tag str
 		return Profile{}, err
 	}
 	return s.Profile(ctx, userID)
+}
+
+// staffWords can't be in a name a customer picks for themselves, so no
+// one can message or ask for money as "Avora Support".
+var staffWords = []string{"avora", "support", "customer care", "customercare", "helpdesk", "admin", "official", "cbn", "efcc", "nibss"}
+
+func staffName(name string) bool {
+	n := strings.ToLower(name)
+	for _, w := range staffWords {
+		if strings.Contains(n, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // Find looks a customer up by @tag or phone number.
@@ -222,6 +254,12 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (Transfer, error) {
 		Ref:            id,
 		Lines:          []ledger.Line{ledger.Debit(req.FromWallet, req.Amount), ledger.Credit(to.walletID, req.Amount)},
 	}); err != nil {
+		return Transfer{}, err
+	}
+	if err := kyc.CheckCap(ctx, tx, to.walletID); err != nil {
+		if errors.Is(err, kyc.ErrOverBalance) {
+			return Transfer{}, ErrRecipientFull
+		}
 		return Transfer{}, err
 	}
 	body := "From " + who(from)

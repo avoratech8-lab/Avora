@@ -336,9 +336,11 @@ class _CheckIn extends StatelessWidget {
               width: double.infinity,
               child: FilledButton(
                 key: const Key('checkin'),
-                onPressed: r.checkedInToday || busy ? null : onCheckIn,
+                onPressed: r.checkedInToday || r.paused || busy ? null : onCheckIn,
                 child: Text(
-                  r.checkedInToday
+                  r.paused
+                      ? 'Check-in prizes are paused. Back next month'
+                      : r.checkedInToday
                       ? 'Come back tomorrow for ${prizeLabel(next)}'
                       : 'Check in and get ${prizeLabel(next)}',
                 ),

@@ -22,6 +22,17 @@ func Up(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("migrate: create table: %w", err)
 	}
 
+	// Several servers may start at once: one migrates, the others wait.
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock(hashtext('avora:migrate'))`); err != nil {
+		return fmt.Errorf("migrate: lock: %w", err)
+	}
+	defer conn.Exec(context.Background(), `select pg_advisory_unlock(hashtext('avora:migrate'))`)
+
 	names, err := fs.Glob(files, "sql/*.sql")
 	if err != nil {
 		return err

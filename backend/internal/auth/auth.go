@@ -305,10 +305,17 @@ func randomRef() (string, error) {
 }
 
 // CheckPIN verifies the user's PIN. Too many wrong tries lock the PIN.
+// Checks for one user run one at a time (the row is locked for the
+// check), so firing many guesses at once can't get past the lockout.
 func (s *Service) CheckPIN(ctx context.Context, userID int64, pin string) error {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
 	var hash string
 	var locked *time.Time
-	if err := s.db.QueryRow(ctx, `select pin_hash, locked_until from users where id = $1`, userID).
+	if err := tx.QueryRow(ctx, `select pin_hash, locked_until from users where id = $1 for update`, userID).
 		Scan(&hash, &locked); err != nil {
 		return err
 	}
@@ -317,7 +324,7 @@ func (s *Service) CheckPIN(ctx context.Context, userID int64, pin string) error 
 		return ErrLocked
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(pin)) != nil {
-		_, err := s.db.Exec(ctx, `
+		_, err := tx.Exec(ctx, `
 			update users set
 				failed_pin_attempts = case when failed_pin_attempts + 1 >= $2 then 0 else failed_pin_attempts + 1 end,
 				locked_until = case when failed_pin_attempts + 1 >= $2 then $3::timestamptz else locked_until end
@@ -325,10 +332,16 @@ func (s *Service) CheckPIN(ctx context.Context, userID int64, pin string) error 
 		if err != nil {
 			return err
 		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
 		return ErrWrongPIN
 	}
-	_, err := s.db.Exec(ctx, `update users set failed_pin_attempts = 0, locked_until = null where id = $1`, userID)
-	return err
+	if _, err := tx.Exec(ctx, `update users set failed_pin_attempts = 0, locked_until = null
+		where id = $1 and (failed_pin_attempts <> 0 or locked_until is not null)`, userID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func deviceName(n string) string {

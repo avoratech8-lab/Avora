@@ -49,6 +49,18 @@ class _LimitsScreenState extends State<LimitsScreen> {
     showMessage(context, raised ? "You're now on Tier ${s.tier}" : '${kind.toUpperCase()} verified');
   }
 
+  Future<void> _address() async {
+    final s = await showModalBottomSheet<KycStatus>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const _AddressSheet(),
+    );
+    if (s == null || !mounted) return;
+    setState(() => _status = s);
+    showMessage(context, "Thanks. We'll check your address and let you know.");
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = _status;
@@ -63,7 +75,8 @@ class _LimitsScreenState extends State<LimitsScreen> {
               children: [
                 _TierCard(status: s),
                 const SizedBox(height: 20),
-                if (s.tier < 3) ...[
+                if (s.inReview) ...[const _ReviewBanner(), const SizedBox(height: 20)],
+                if (s.tier < 3 && !s.inReview) ...[
                   Text('Raise your limits', style: Theme.of(context).textTheme.titleMedium),
                   const SizedBox(height: 10),
                   Card(
@@ -84,6 +97,7 @@ class _LimitsScreenState extends State<LimitsScreen> {
                           verified: s.ninVerified,
                           onTap: () => _verify('nin'),
                         ),
+                        if (s.usesAddress) ...[const Divider(indent: 56), _AddressTile(status: s, onTap: _address)],
                       ],
                     ),
                   ),
@@ -95,7 +109,8 @@ class _LimitsScreenState extends State<LimitsScreen> {
                 const SizedBox(height: 12),
                 Text(
                   'Limits are set by the Central Bank of Nigeria for each KYC tier. Transfers and bill payments '
-                  'count towards the daily limit, which resets at midnight.',
+                  'count towards the daily limit, which resets at midnight. Money sent to you that would take '
+                  'you past your maximum balance goes back to the sender.',
                   style: Theme.of(context).textTheme.bodySmall
                       ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
                 ),
@@ -132,6 +147,16 @@ class _TierCard extends StatelessWidget {
               ),
             ],
           ),
+          if (status.legalName.isNotEmpty && !status.inReview) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                const Icon(Icons.verified_rounded, color: Colors.white, size: 16),
+                const SizedBox(width: 6),
+                Text(status.legalName, key: const Key('legal-name'), style: white),
+              ],
+            ),
+          ],
           const SizedBox(height: 18),
           Row(
             children: [
@@ -245,6 +270,99 @@ class _TierRow extends StatelessWidget {
   }
 }
 
+class _ReviewBanner extends StatelessWidget {
+  const _ReviewBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      key: const Key('kyc-review'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(color: Brand.orange.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(16)),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.hourglass_top_rounded, color: Brand.orange),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text("We're checking your details", style: theme.textTheme.titleSmall),
+                const SizedBox(height: 4),
+                Text(
+                  'Our team needs to take a closer look before we raise your limits. '
+                  "We'll let you know, usually within 2 working days. Your account works as normal meanwhile.",
+                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AddressTile extends StatelessWidget {
+  const _AddressTile({required this.status, required this.onTap});
+
+  final KycStatus status;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final st = status.addressStatus;
+    final canSend = (st == 'none' || st == 'rejected') && (status.bvnVerified || status.ninVerified);
+    return ListTile(
+      key: const Key('verify-address'),
+      leading: Icon(
+        st == 'verified' ? Icons.verified_rounded : Icons.home_outlined,
+        color: st == 'verified' ? Brand.blue : theme.colorScheme.primary,
+      ),
+      title: Text('Home address', style: theme.textTheme.titleSmall),
+      subtitle: Text(switch (st) {
+        'verified' => 'Verified',
+        'pending' => 'Checking: ${status.address}',
+        'rejected' => "We couldn't confirm it. Send it again.",
+        _ => status.bvnVerified || status.ninVerified ? 'Where you live now' : 'Verify your BVN or NIN first',
+      }),
+      trailing: canSend ? const Chip(label: Text('Add'), visualDensity: VisualDensity.compact) : null,
+      onTap: canSend ? onTap : null,
+    );
+  }
+}
+
+/// Formats typed digits as DD/MM/YYYY.
+class _DateFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
+    final d = newValue.text.replaceAll(RegExp(r'\D'), '');
+    final b = StringBuffer();
+    for (var i = 0; i < d.length && i < 8; i++) {
+      if (i == 2 || i == 4) b.write('/');
+      b.write(d[i]);
+    }
+    final t = b.toString();
+    return TextEditingValue(
+      text: t,
+      selection: TextSelection.collapsed(offset: t.length),
+    );
+  }
+}
+
+/// Turns DD/MM/YYYY into YYYY-MM-DD, or null if it isn't a real past date.
+String? isoDate(String ddmmyyyy) {
+  final m = RegExp(r'^(\d{2})/(\d{2})/(\d{4})$').firstMatch(ddmmyyyy);
+  if (m == null) return null;
+  final day = int.parse(m[1]!), month = int.parse(m[2]!), year = int.parse(m[3]!);
+  final d = DateTime(year, month, day);
+  if (d.year != year || d.month != month || d.day != day || year < 1900 || d.isAfter(DateTime.now())) return null;
+  return '${m[3]}-${m[2]}-${m[1]}';
+}
+
 class _VerifySheet extends StatefulWidget {
   const _VerifySheet({required this.kind});
 
@@ -256,14 +374,19 @@ class _VerifySheet extends StatefulWidget {
 
 class _VerifySheetState extends State<_VerifySheet> {
   final _number = TextEditingController();
+  final _dob = TextEditingController();
+  bool _consent = false;
   bool _busy = false;
   String? _error;
 
   @override
   void dispose() {
     _number.dispose();
+    _dob.dispose();
     super.dispose();
   }
+
+  bool get _ready => _number.text.length == 11 && isoDate(_dob.text) != null && _consent && !_busy;
 
   Future<void> _submit() async {
     setState(() {
@@ -271,7 +394,8 @@ class _VerifySheetState extends State<_VerifySheet> {
       _error = null;
     });
     try {
-      final s = await AppScope.of(context).api.verifyKyc(kind: widget.kind, number: _number.text);
+      final s = await AppScope.of(context).api
+          .verifyKyc(kind: widget.kind, number: _number.text, dateOfBirth: isoDate(_dob.text)!, consent: _consent);
       if (mounted) Navigator.of(context).pop(s);
     } catch (e) {
       if (mounted) {
@@ -287,6 +411,115 @@ class _VerifySheetState extends State<_VerifySheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final name = widget.kind.toUpperCase();
+    final body = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(24, 0, 24, 16 + MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Verify your $name', style: theme.textTheme.titleLarge),
+              const SizedBox(height: 6),
+              Text(
+                "We check it with ${widget.kind == 'bvn' ? 'NIBSS' : 'NIMC'} through our partner bank. "
+                'The name on it becomes your account name. We only keep the last 4 digits.',
+                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 18),
+              TextField(
+                key: const Key('id-number'),
+                controller: _number,
+                autofocus: true,
+                keyboardType: TextInputType.number,
+                maxLength: 11,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: InputDecoration(labelText: '11-digit $name', counterText: ''),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('dob'),
+                controller: _dob,
+                keyboardType: TextInputType.number,
+                inputFormatters: [_DateFormatter()],
+                decoration: InputDecoration(
+                  labelText: 'Date of birth',
+                  hintText: 'DD/MM/YYYY',
+                  helperText: 'As it is on your $name record',
+                  errorText: _error,
+                  errorMaxLines: 3,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                key: const Key('kyc-consent'),
+                value: _consent,
+                onChanged: (v) => setState(() => _consent = v ?? false),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: Text(
+                  'I agree that Avora may check this $name and screen it as the law requires, '
+                  'under the Nigeria Data Protection Act. Avora never shares it for marketing.',
+                  style: body,
+                ),
+              ),
+              const SizedBox(height: 8),
+              PrimaryButton(
+                key: const Key('id-submit'),
+                label: 'Verify',
+                loading: _busy,
+                onPressed: _ready ? _submit : null,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AddressSheet extends StatefulWidget {
+  const _AddressSheet();
+
+  @override
+  State<_AddressSheet> createState() => _AddressSheetState();
+}
+
+class _AddressSheetState extends State<_AddressSheet> {
+  final _address = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _address.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final s = await AppScope.of(context).api.submitAddress(_address.text);
+      if (mounted) Navigator.of(context).pop(s);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = e is ApiException ? e.message : 'Something went wrong. Please try again.';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Padding(
       padding: EdgeInsets.fromLTRB(24, 0, 24, 16 + MediaQuery.viewInsetsOf(context).bottom),
       child: SafeArea(
@@ -294,30 +527,34 @@ class _VerifySheetState extends State<_VerifySheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Verify your $name', style: theme.textTheme.titleLarge),
+            Text('Your home address', style: theme.textTheme.titleLarge),
             const SizedBox(height: 6),
             Text(
-              "We check it with ${widget.kind == 'bvn' ? 'NIBSS' : 'NIMC'} through our partner bank. "
-              'We only keep the last 4 digits.',
+              'Where you live now. Our partner checks it, usually within 2 working days.',
               style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
             ),
             const SizedBox(height: 18),
             TextField(
-              key: const Key('id-number'),
-              controller: _number,
+              key: const Key('address'),
+              controller: _address,
               autofocus: true,
-              keyboardType: TextInputType.number,
-              maxLength: 11,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: InputDecoration(labelText: '11-digit $name', errorText: _error, counterText: ''),
+              minLines: 2,
+              maxLines: 3,
+              maxLength: 200,
+              textCapitalization: TextCapitalization.words,
+              decoration: InputDecoration(
+                labelText: 'House number, street, town and state',
+                errorText: _error,
+                counterText: '',
+              ),
               onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: 16),
             PrimaryButton(
-              key: const Key('id-submit'),
-              label: 'Verify',
+              key: const Key('address-submit'),
+              label: 'Send for checking',
               loading: _busy,
-              onPressed: _number.text.length == 11 && !_busy ? _submit : null,
+              onPressed: _address.text.trim().length >= 10 && !_busy ? _submit : null,
             ),
           ],
         ),

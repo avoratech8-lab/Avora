@@ -3,7 +3,9 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -59,6 +62,10 @@ func run(log *slog.Logger) error {
 		return errors.New("WEBHOOK_SECRET, AUTH_SECRET (32+ chars) and OPS_KEY (32+ chars) are required")
 	}
 	addr := ":" + envOr("PORT", "8080")
+	production := os.Getenv("APP_ENV") == "production"
+	if err := launchChecks(production); err != nil {
+		return err
+	}
 
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
@@ -89,6 +96,14 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	kycSvc := kyc.NewService(pool, kyc.Sandbox{})
+	if k := os.Getenv("KYC_HASH_KEY"); k != "" {
+		kycSvc.HashKey([]byte(k))
+	} else {
+		// Derived, so sandbox servers need no extra setup. Production must
+		// set its own (launchChecks), since changing it later would let a
+		// verified ID open a second account.
+		kycSvc.HashKey(derive(authSecret, "kyc-id-hash"))
+	}
 	kycSvc.OnVerified = refSvc.Verified
 	billSvc := bills.NewService(pool, bills.Sandbox{}, sys)
 	if os.Getenv("BETTING") == "off" {
@@ -111,8 +126,9 @@ func run(log *slog.Logger) error {
 		Circles:       circles.NewService(pool),
 		Rewards:       rewards.NewService(pool),
 		Disputes:      disputes.NewService(pool),
-		Cards:         cards.NewService(pool, sys, []byte(authSecret)),
-		Sandbox:       os.Getenv("SANDBOX") != "off",
+		Cards:         cards.NewService(pool, sys, derive(authSecret, "card-numbers")),
+		Sandbox:       os.Getenv("SANDBOX") != "off" && !production,
+		TrustProxy:    os.Getenv("TRUST_PROXY") == "on",
 		Auth:          authSvc,
 		WebhookSecret: secret,
 		OpsKey:        opsKey,
@@ -155,7 +171,15 @@ func run(log *slog.Logger) error {
 		}
 	})
 
-	httpSrv := &http.Server{Addr: addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	httpSrv := &http.Server{
+		Addr:              addr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -198,6 +222,41 @@ func sandboxNUBAN(context.Context, string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("9%09d", n.Int64()), nil
+}
+
+// launchChecks refuses to run with real money while anything is still a
+// sandbox stand-in. Each check names what to do about it.
+func launchChecks(production bool) error {
+	if !production {
+		return nil
+	}
+	var missing []string
+	if len(os.Getenv("KYC_HASH_KEY")) < 32 {
+		missing = append(missing, "KYC_HASH_KEY (32+ chars, never changed once set)")
+	}
+	if os.Getenv("SANDBOX") != "off" {
+		missing = append(missing, "SANDBOX=off")
+	}
+	if !strings.Contains(os.Getenv("DATABASE_URL"), "sslmode=verify-full") {
+		missing = append(missing, "DATABASE_URL with sslmode=verify-full")
+	}
+	// These are built in only as sandboxes today. Wire the real provider
+	// in main and drop its line here.
+	missing = append(missing,
+		"a real partner bank rail (rails.Sandbox is in use)",
+		"a real SMS provider (codes are only logged)",
+		"a real BVN/NIN provider and sanctions screener (kyc.Sandbox is in use)",
+		"a real bill aggregator (bills.Sandbox is in use)",
+	)
+	return fmt.Errorf("APP_ENV=production but not ready for real money; still needed: %s", strings.Join(missing, "; "))
+}
+
+// derive makes a separate key for each use from one secret, so a leak of
+// one can't be used for another.
+func derive(secret, use string) []byte {
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte(use))
+	return m.Sum(nil)
 }
 
 func envOr(key, fallback string) string {

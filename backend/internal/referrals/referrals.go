@@ -16,6 +16,7 @@ import (
 
 	"avora/backend/internal/ledger"
 	"avora/backend/internal/notify"
+	"avora/backend/internal/settings"
 )
 
 var (
@@ -26,13 +27,48 @@ var (
 	ErrOwnCode     = errors.New("referrals: own code")
 )
 
+// Config is the "referrals" setting.
 type Config struct {
-	Reward int64         // kobo paid to the inviter
-	Window time.Duration // how long after sign-up a code can be added
+	// Enabled false stops new bonuses; codes can still be added.
+	Enabled bool `json:"enabled"`
+	// Reward is paid to the inviter, in kobo.
+	Reward int64 `json:"reward"`
+	// WindowDays is how long after sign-up a code can be added.
+	WindowDays int `json:"window_days"`
+	// MonthlyBudget caps bonuses paid from system:referral_rewards in a
+	// calendar month (Lagos), in kobo; 0 means no cap.
+	MonthlyBudget int64 `json:"monthly_budget"`
 }
 
-// DefaultConfig is a placeholder until marketing sets the budget.
-func DefaultConfig() Config { return Config{Reward: 500_00, Window: 30 * 24 * time.Hour} }
+func (c Config) window() time.Duration { return time.Duration(c.WindowDays) * 24 * time.Hour }
+
+func (c *Config) Validate() error {
+	switch {
+	case c.Reward < 0 || c.Reward > 10_000_00:
+		return errors.New("reward must be ₦0 to ₦10,000")
+	case c.WindowDays < 1 || c.WindowDays > 365:
+		return errors.New("window_days must be 1 to 365")
+	case c.MonthlyBudget < 0:
+		return errors.New("monthly_budget can't be negative")
+	}
+	return nil
+}
+
+// DefaultConfig is what applies until ops set the "referrals" setting.
+func DefaultConfig() Config { return Config{Enabled: true, Reward: 500_00, WindowDays: 30} }
+
+func init() {
+	settings.Register("referrals", "The invite bonus, how long a new customer has to add a code, and the monthly budget.",
+		func() any { c := DefaultConfig(); return &c })
+}
+
+// Config is the referral setting in effect now: the stored one over the
+// defaults this service was made with.
+func (s *Service) Config(ctx context.Context) (Config, error) {
+	c := s.cfg
+	err := settings.Load(ctx, s.db, "referrals", &c)
+	return c, err
+}
 
 type Summary struct {
 	Code       string `json:"code"`
@@ -42,6 +78,7 @@ type Summary struct {
 	Earned     int64  `json:"earned"`
 	JoinedWith string `json:"joined_with"` // the code this customer joined with, if any
 	CanAddCode bool   `json:"can_add_code"`
+	Paused     bool   `json:"paused"` // bonuses are off for now, or this month's budget is spent
 }
 
 type Service struct {
@@ -102,7 +139,18 @@ func (s *Service) Summary(ctx context.Context, userID int64) (Summary, error) {
 	if err != nil {
 		return Summary{}, err
 	}
-	sum := Summary{Code: code, Reward: s.cfg.Reward}
+	cfg, err := s.Config(ctx)
+	if err != nil {
+		return Summary{}, err
+	}
+	paused, err := s.paused(ctx, cfg)
+	if err != nil {
+		return Summary{}, err
+	}
+	sum := Summary{Code: code, Reward: cfg.Reward, Paused: paused}
+	if paused {
+		sum.Reward = 0
+	}
 	if err := s.db.QueryRow(ctx, `
 		select count(*), count(rewarded_at), coalesce(sum(reward), 0)
 		from referrals where referrer_user_id = $1`, userID).Scan(&sum.Invited, &sum.Rewarded, &sum.Earned); err != nil {
@@ -120,7 +168,7 @@ func (s *Service) Summary(ctx context.Context, userID int64) (Summary, error) {
 	if with != nil {
 		sum.JoinedWith = *with
 	}
-	sum.CanAddCode = with == nil && s.now().Sub(joinedAt) < s.cfg.Window
+	sum.CanAddCode = with == nil && s.now().Sub(joinedAt) < cfg.window()
 	return sum, nil
 }
 
@@ -154,7 +202,11 @@ func (s *Service) Join(ctx context.Context, userID int64, code string) (Summary,
 		Scan(&joinedAt, &tier); err != nil {
 		return Summary{}, err
 	}
-	if s.now().Sub(joinedAt) >= s.cfg.Window {
+	cfg, err := s.Config(ctx)
+	if err != nil {
+		return Summary{}, err
+	}
+	if s.now().Sub(joinedAt) >= cfg.window() {
 		return Summary{}, ErrTooLate
 	}
 	tag, err := tx.Exec(ctx, `
@@ -180,29 +232,53 @@ func (s *Service) Join(ctx context.Context, userID int64, code string) (Summary,
 // Verified pays the inviter, once, when an invited customer verifies their
 // identity. It runs inside the caller's transaction.
 func (s *Service) Verified(ctx context.Context, tx pgx.Tx, refereeID int64) error {
+	cfg, err := s.Config(ctx)
+	if err != nil {
+		return err
+	}
+	reward := cfg.Reward
+	if paused, err := s.paused(ctx, cfg); err != nil {
+		return err
+	} else if paused {
+		reward = 0
+	} else if ok, err := settings.WithinBudget(ctx, tx, "system:referral_rewards", reward, cfg.MonthlyBudget, s.now()); err != nil {
+		return err
+	} else if !ok {
+		reward = 0
+	}
 	var referrerWallet int64
-	err := tx.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		update referrals x set rewarded_at = $2, reward = $3
 		from users r
 		where x.referee_user_id = $1 and x.rewarded_at is null and r.id = x.referrer_user_id
-		returning r.wallet_account_id`, refereeID, s.now(), s.cfg.Reward).Scan(&referrerWallet)
+		returning r.wallet_account_id`, refereeID, s.now(), reward).Scan(&referrerWallet)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // not invited, or already paid
 	}
 	if err != nil {
 		return err
 	}
-	if s.cfg.Reward <= 0 {
+	if reward <= 0 {
 		return nil
 	}
 	if _, err := ledger.Post(ctx, tx, ledger.Journal{
 		IdempotencyKey: fmt.Sprintf("referral:%d", refereeID),
 		Kind:           "referral_reward",
 		Description:    "Referral reward",
-		Lines:          []ledger.Line{ledger.Debit(s.account, s.cfg.Reward), ledger.Credit(referrerWallet, s.cfg.Reward)},
+		Lines:          []ledger.Line{ledger.Debit(s.account, reward), ledger.Credit(referrerWallet, reward)},
 	}); err != nil {
 		return err
 	}
-	return notify.Add(ctx, tx, referrerWallet, "money_in", notify.Naira(s.cfg.Reward)+" referral reward",
+	return notify.Add(ctx, tx, referrerWallet, "money_in", notify.Naira(reward)+" referral reward",
 		"A friend you invited just verified their account. Thanks for spreading the word!", "")
+}
+
+// paused says whether bonuses are off: switched off, or this month's
+// budget can't cover one more.
+func (s *Service) paused(ctx context.Context, cfg Config) (bool, error) {
+	if !cfg.Enabled || cfg.Reward <= 0 {
+		return true, nil
+	}
+	ok, err := settings.WithinBudget(ctx, s.db, "system:referral_rewards", cfg.Reward, cfg.MonthlyBudget, s.now())
+	return !ok, err
 }

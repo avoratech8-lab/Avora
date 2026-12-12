@@ -374,35 +374,78 @@ class Device {
 
 /// What a KYC tier allows.
 class KycTier {
-  KycTier({required this.tier, required this.dailySend, required this.maxBalance, required this.needs});
+  KycTier({
+    required this.tier,
+    required this.dailySend,
+    required this.maxBalance,
+    required this.needs,
+    this.requires = const [],
+  });
 
   factory KycTier.fromJson(Map<String, dynamic> j) => KycTier(
     tier: j['tier'] as int,
     dailySend: j['daily_send'] as int,
     maxBalance: j['max_balance'] as int,
     needs: j['needs'] as String? ?? '',
+    requires: [for (final r in (j['requires'] as List?) ?? const []) r as String],
   );
 
   final int tier;
   final int dailySend; // kobo
   final int maxBalance; // kobo; 0 means no cap
   final String needs;
+
+  /// What this tier needs on top of the one below: id, bvn, nin, address.
+  final List<String> requires;
 }
 
 class KycStatus {
-  KycStatus({required this.tier, required this.bvnVerified, required this.ninVerified, required this.tiers});
+  KycStatus({
+    required this.tier,
+    required this.bvnVerified,
+    required this.ninVerified,
+    required this.tiers,
+    this.legalName = '',
+    this.address = '',
+    this.addressStatus = 'none',
+    this.review = 'clear',
+    this.triesLeft = 5,
+  });
 
   factory KycStatus.fromJson(Map<String, dynamic> j) => KycStatus(
     tier: j['tier'] as int,
     bvnVerified: j['bvn_verified'] as bool? ?? false,
     ninVerified: j['nin_verified'] as bool? ?? false,
     tiers: (j['tiers'] as List).map((t) => KycTier.fromJson(t as Map<String, dynamic>)).toList(),
+    legalName: j['legal_name'] as String? ?? '',
+    address: j['address'] as String? ?? '',
+    addressStatus: j['address_status'] as String? ?? 'none',
+    review: j['review'] as String? ?? 'clear',
+    triesLeft: j['tries_left'] as int? ?? 5,
   );
 
   final int tier;
   final bool bvnVerified;
   final bool ninVerified;
   final List<KycTier> tiers;
+
+  /// The name on the verified ID, which is also the account name.
+  final String legalName;
+  final String address;
+
+  /// none, pending, verified or rejected.
+  final String addressStatus;
+
+  /// clear, or review while compliance takes a closer look.
+  final String review;
+
+  /// Failed checks left today.
+  final int triesLeft;
+
+  bool get inReview => review != 'clear';
+
+  /// Whether any tier asks for a checked home address.
+  bool get usesAddress => tiers.any((t) => t.requires.contains('address'));
 
   KycTier get limits => tiers.firstWhere((t) => t.tier == tier, orElse: () => tiers.first);
 }
@@ -1372,6 +1415,7 @@ class RewardsSummary {
     required this.tasks,
     required this.cashbackMonth,
     required this.rewardsMonth,
+    this.paused = false,
   });
 
   factory RewardsSummary.fromJson(Map<String, dynamic> j) => RewardsSummary(
@@ -1384,7 +1428,11 @@ class RewardsSummary {
     tasks: [for (final t in (j['tasks'] as List? ?? const [])) RewardTask.fromJson(t as Map<String, dynamic>)],
     cashbackMonth: j['cashback_month'] as int? ?? 0,
     rewardsMonth: j['rewards_month'] as int? ?? 0,
+    paused: j['paused'] as bool? ?? false,
   );
+
+  /// Prizes are off for now, or this month's rewards budget is spent.
+  final bool paused;
 
   final int streak; // days in a row, 0 to 7
   final bool checkedInToday;

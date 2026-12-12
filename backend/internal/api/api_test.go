@@ -385,11 +385,11 @@ func TestSavings(t *testing.T) {
 	if code, _ := ops.call("POST", "/v1/ops/savings/profit", body, nil); code != http.StatusUnauthorized {
 		t.Errorf("profit without key: %d", code)
 	}
-	if code, run := ops.call("POST", "/v1/ops/savings/profit", body, map[string]string{"X-Ops-Key": opsKey}); code != http.StatusOK || run["pots"] != float64(2) {
+	if code, run := ops.call("POST", "/v1/ops/savings/profit", body, map[string]string{"X-Ops-Key": opsKey, "X-Ops-Agent": "test-agent"}); code != http.StatusOK || run["pots"] != float64(2) {
 		t.Errorf("profit: %d %v", code, run)
 	}
 	daily := map[string]any{"day": "2026-10-31", "rate_bps": 3650} // ₦2,519.17 at 36.5% is ₦2.51 a day
-	if code, run := ops.call("POST", "/v1/ops/savings/daily-profit", daily, map[string]string{"X-Ops-Key": opsKey}); code != http.StatusOK || run["total"] != float64(2_51) {
+	if code, run := ops.call("POST", "/v1/ops/savings/daily-profit", daily, map[string]string{"X-Ops-Key": opsKey, "X-Ops-Agent": "test-agent"}); code != http.StatusOK || run["total"] != float64(2_51) {
 		t.Errorf("daily profit: %d %v", code, run)
 	}
 	if _, list := ada.call("GET", "/v1/savings", nil, nil); list["pots"].([]any)[1].(map[string]any)["profit_last_day"] != float64(2_51) {
@@ -416,7 +416,7 @@ func TestKYCRaisesTheDailyLimit(t *testing.T) {
 	srv, sms := newServer(t)
 	ada := &client{t: t, srv: srv, sms: sms, device: "ada-phone"}
 	ada.signIn("08031234567", "482915")
-	credit(t, srv, "S1", "9000000001", 500_000_00)
+	credit(t, srv, "S1", "9000000001", 300_000_00)
 
 	code, st := ada.call("GET", "/v1/me/kyc", nil, nil)
 	if code != http.StatusOK || st["tier"] != float64(1) {
@@ -432,21 +432,21 @@ func TestKYCRaisesTheDailyLimit(t *testing.T) {
 		t.Fatalf("over tier 1: %d %v", code, e)
 	}
 
-	if code, e := ada.call("POST", "/v1/me/kyc", map[string]string{"type": "bvn", "number": "123"}, nil); code != http.StatusBadRequest ||
+	if code, e := ada.call("POST", "/v1/me/kyc", kycBody("bvn", "123"), nil); code != http.StatusBadRequest ||
 		e["error"].(map[string]any)["message"] != "BVN must be 11 digits." {
 		t.Errorf("short bvn: %d %v", code, e)
 	}
-	if code, _ := ada.call("POST", "/v1/me/kyc", map[string]string{"type": "bvn", "number": "22212345670"}, nil); code != http.StatusUnprocessableEntity {
+	if code, _ := ada.call("POST", "/v1/me/kyc", kycBody("bvn", "22212345670"), nil); code != http.StatusUnprocessableEntity {
 		t.Errorf("mismatched bvn: %d", code)
 	}
-	code, st = ada.call("POST", "/v1/me/kyc", map[string]string{"type": "bvn", "number": "22212345678"}, nil)
+	code, st = ada.call("POST", "/v1/me/kyc", kycBody("bvn", "22212345678"), nil)
 	if code != http.StatusOK || st["tier"] != float64(2) || st["bvn_verified"] != true {
 		t.Fatalf("bvn: %d %v", code, st)
 	}
 	if code, e := ada.call("POST", "/v1/transfers", body, map[string]string{"Idempotency-Key": "b"}); code != http.StatusOK {
 		t.Errorf("after tier 2: %d %v", code, e)
 	}
-	if _, st = ada.call("POST", "/v1/me/kyc", map[string]string{"type": "nin", "number": "12345678901"}, nil); st["tier"] != float64(3) {
+	if _, st = ada.call("POST", "/v1/me/kyc", kycBody("nin", "12345678901"), nil); st["tier"] != float64(3) {
 		t.Errorf("nin: %v", st)
 	}
 
@@ -455,7 +455,7 @@ func TestKYCRaisesTheDailyLimit(t *testing.T) {
 	for _, x := range n["notifications"].([]any) {
 		titles = append(titles, x.(map[string]any)["title"].(string))
 	}
-	want := []string{"You're now on Tier 3", "Transfer delivered", "You're now on Tier 2", "Transfer delivered", "₦499,950.00 received"}
+	want := []string{"You're now on Tier 3", "Transfer delivered", "You're now on Tier 2", "Transfer delivered", "₦299,950.00 received"}
 	if strings.Join(titles, "|") != strings.Join(want, "|") || n["unread"] != float64(5) {
 		t.Errorf("notifications = %v (unread %v)", titles, n["unread"])
 	}
@@ -532,7 +532,7 @@ func TestOpsRoutesNeedKey(t *testing.T) {
 	if code, _ := c.call("POST", path, map[string]string{"outcome": "refunded"}, nil); code != http.StatusUnauthorized {
 		t.Errorf("no key: %d", code)
 	}
-	if code, _ := c.call("POST", path, map[string]string{"outcome": "refunded"}, map[string]string{"X-Ops-Key": opsKey}); code != http.StatusNotFound {
+	if code, _ := c.call("POST", path, map[string]string{"outcome": "refunded"}, map[string]string{"X-Ops-Key": opsKey, "X-Ops-Agent": "test-agent"}); code != http.StatusNotFound {
 		t.Errorf("with key: %d", code)
 	}
 }
@@ -570,8 +570,10 @@ func TestReferralPaysWhenTheFriendVerifies(t *testing.T) {
 	}
 
 	// Verifying twice (BVN then NIN) pays once.
-	bola.call("POST", "/v1/me/kyc", map[string]string{"type": "bvn", "number": "22212345678"}, nil)
-	bola.call("POST", "/v1/me/kyc", map[string]string{"type": "nin", "number": "12345678901"}, nil)
+	if c, e := bola.call("POST", "/v1/me/kyc", kycBody("bvn", "22212345678"), nil); c != http.StatusOK {
+		t.Fatalf("bvn: %d %v", c, e)
+	}
+	bola.call("POST", "/v1/me/kyc", kycBody("nin", "12345678901"), nil)
 	if _, sum = ada.call("GET", "/v1/me/referrals", nil, nil); sum["rewarded"] != float64(1) || sum["earned"] != float64(500_00) {
 		t.Fatalf("after verify: %v", sum)
 	}
@@ -610,7 +612,7 @@ func TestSupportChatBotAndAgent(t *testing.T) {
 		t.Errorf("reply without ops key: %d", c)
 	}
 	if c, e := ada.call("POST", "/v1/ops/support/1/reply", map[string]string{"body": "Hi Ada, looking now."},
-		map[string]string{"X-Ops-Key": opsKey}); c != http.StatusNoContent {
+		map[string]string{"X-Ops-Key": opsKey, "X-Ops-Agent": "test-agent"}); c != http.StatusNoContent {
 		t.Fatalf("reply: %d %v", c, e)
 	}
 	_, m = ada.call("GET", "/v1/support/messages", nil, nil)
@@ -1285,4 +1287,8 @@ func TestRewards(t *testing.T) {
 	if budget != 110_00+200_00 && budget != -(110_00+200_00) {
 		t.Errorf("rewards account = %d", budget)
 	}
+}
+
+func kycBody(kind, number string) map[string]any {
+	return map[string]any{"type": kind, "number": number, "date_of_birth": "1990-01-01", "consent": true}
 }

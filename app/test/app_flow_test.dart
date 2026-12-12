@@ -8,6 +8,8 @@ import 'package:avora/src/money.dart';
 import 'package:avora/src/screens/send_screen.dart';
 import 'package:avora/src/screens/wealth_screens.dart';
 import 'package:avora/src/security.dart';
+import 'package:avora/src/api/api.dart';
+import 'package:avora/src/ui/widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -328,6 +330,12 @@ void main() {
     await tester.tap(find.byKey(const Key('verify-bvn')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('id-number')), '22212345670');
+    await tester.enterText(find.byKey(const Key('dob')), '14031994');
+    await tester.pump();
+    expect(find.text('14/03/1994'), findsOneWidget);
+    // Nothing is checked until the customer agrees.
+    expect(tester.widget<PrimaryButton>(find.byKey(const Key('id-submit'))).onPressed, isNull);
+    await tester.tap(find.byKey(const Key('kyc-consent')));
     await tester.pump();
     await tester.tap(find.byKey(const Key('id-submit')));
     await tester.pumpAndSettle();
@@ -338,7 +346,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Tier 2'), findsOneWidget);
     expect(find.text('₦200,000.00'), findsOneWidget);
-    expect((await api.kycStatus()).bvnVerified, isTrue);
+    expect(find.byKey(const Key('legal-name')), findsOneWidget);
+    final k = await api.kycStatus();
+    expect(k.bvnVerified, isTrue);
+    expect(k.legalName, isNotEmpty);
+    // A second ID must carry the same birthday.
+    await expectLater(
+      api.verifyKyc(kind: 'nin', number: '12345678901', dateOfBirth: '1990-01-01'),
+      throwsA(isA<ApiException>().having((e) => e.code, 'code', 'kyc_mismatch')),
+    );
   });
 
   testWidgets('the bell shows unread notifications and clears them', (tester) async {
